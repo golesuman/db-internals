@@ -24,21 +24,30 @@ function assert(cond, msg) {
 }
 const alnumWords = (s) => String(s).split(/\s+/).filter((w) => /[0-9A-Za-z]/.test(w));
 
-const EXPECTED_IDS = ['pages-and-heap', 'buffer-pool', 'btree-anatomy', 'btree-splits', 'index-when', 'index-read-path', 'query-planner', 'joins', 'mvcc', 'document-stores', 'wide-column', 'lsm-vs-btree', 'columnar-vs-row', 'cache-engines', 'choosing-a-database'];
-const KINDS = ['pages', 'cursor', 'btree', 'array', 'table', 'costchips', 'plan', 'join', 'timeline', 'annotation', 'document', 'ring', 'lsmtree', 'columnstore', 'kv', 'decision'];
+const EXPECTED_IDS = ['pages-and-heap', 'buffer-pool', 'btree-anatomy', 'btree-splits', 'index-when', 'index-read-path', 'query-planner', 'joins', 'query-lifecycle', 'filter-and-fetch', 'join-strategy', 'mvcc', 'document-stores', 'wide-column', 'lsm-vs-btree', 'columnar-vs-row', 'cache-engines', 'choosing-a-database'];
+const KINDS = ['pages', 'cursor', 'btree', 'array', 'table', 'costchips', 'plan', 'join', 'timeline', 'annotation', 'document', 'ring', 'lsmtree', 'columnstore', 'kv', 'decision',
+  'sqlbox', 'pipeline', 'plantree', 'filtergate', 'heappage', 'tidmap', 'sargable', 'statsbars', 'joinways', 'nlj', 'joinflow', 'mergejoin'];
+const NEW_KINDS = ['sqlbox', 'pipeline', 'plantree', 'filtergate', 'heappage', 'tidmap', 'sargable', 'statsbars', 'joinways', 'nlj', 'joinflow', 'mergejoin'];
+const QUERY_LESSONS = ['query-lifecycle', 'filter-and-fetch', 'join-strategy'];
 
 // ---------------------------------------------------------------------------
 console.log('\n== Course structure and copy ==');
 
-test('course has exactly 15 lessons in the expected order', () => {
-  assert(LESSONS.length === 15, `expected 15 lessons, found ${LESSONS.length}`);
+test('course has exactly 18 lessons in the expected order', () => {
+  assert(LESSONS.length === 18, `expected 18 lessons, found ${LESSONS.length}`);
   const ids = LESSONS.map((l) => l.id);
   assert(JSON.stringify(ids) === JSON.stringify(EXPECTED_IDS), `lesson ids/order mismatch:\n  got      ${ids.join(', ')}\n  expected ${EXPECTED_IDS.join(', ')}`);
   assert(new Set(ids).size === ids.length, 'duplicate lesson ids');
 });
 
-test('modules cover every lesson exactly once (5 modules, 2/4/2/1/6 lessons)', () => {
-  assert(MODULES.length === 5, `expected 5 modules, found ${MODULES.length}`);
+test('modules cover every lesson exactly once (6 modules, 2/4/2/3/1/6 lessons)', () => {
+  assert(MODULES.length === 6, `expected 6 modules, found ${MODULES.length}`);
+  assert(JSON.stringify(MODULES.map((m) => m.index)) === JSON.stringify(['01', '02', '03', '04', '05', '06']), 'module indices are not 01..06');
+  const query = MODULES[3];
+  assert(query.id === 'query' && query.name === 'Inside a Query', 'module 04 should be query / Inside a Query');
+  assert(JSON.stringify(query.lessons) === JSON.stringify(QUERY_LESSONS), 'module 04 lesson list mismatch');
+  assert(MODULES[4].id === 'concurrency' && MODULES[4].index === '05', 'concurrency should be module 05');
+  assert(MODULES[5].id === 'beyond' && MODULES[5].index === '06', 'beyond should be module 06');
   const seen = [];
   for (const mod of MODULES) {
     assert(/^0\d$/.test(mod.index), `module ${mod.id}: bad index`);
@@ -52,7 +61,7 @@ test('modules cover every lesson exactly once (5 modules, 2/4/2/1/6 lessons)', (
   }
   assert(seen.length === LESSONS.length, `modules list ${seen.length} lessons, course has ${LESSONS.length}`);
   assert(new Set(seen).size === seen.length, 'a lesson is listed in two modules');
-  assert(JSON.stringify(MODULES.map((m) => m.lessons.length)) === JSON.stringify([2, 4, 2, 1, 6]), 'module lesson counts are not 2/4/2/1/6');
+  assert(JSON.stringify(MODULES.map((m) => m.lessons.length)) === JSON.stringify([2, 4, 2, 3, 1, 6]), 'module lesson counts are not 2/4/2/3/1/6');
 });
 
 const kindUsage = new Map();
@@ -134,7 +143,48 @@ test('every registered view kind is exercised by at least one step', () => {
 });
 
 test('view kinds stay within the documented count', () => {
-  assert(KNOWN_KINDS.length === 16, `expected 16 view kinds, registered ${KNOWN_KINDS.length}`);
+  assert(KNOWN_KINDS.length === 28, `expected 28 view kinds, registered ${KNOWN_KINDS.length}`);
+});
+
+test('Module 04 (Inside a Query): every step is a real diagram, not a text card', () => {
+  const required = {
+    'query-lifecycle': [
+      ['sqlbox', 'pipeline'], ['sqlbox', 'plantree'], ['sqlbox', 'btree'], ['pipeline', 'heappage'],
+      ['filtergate'], ['plantree', 'table'], ['statsbars'],
+    ],
+    'filter-and-fetch': [
+      ['sqlbox', 'filtergate'], ['heappage', 'filtergate'], ['filtergate'], ['sargable'],
+      ['tidmap'], ['sqlbox', 'plantree'], ['statsbars'],
+    ],
+    'join-strategy': [
+      ['joinways'], ['statsbars'], ['nlj'], ['joinflow'], ['mergejoin'], ['sqlbox', 'plantree'], ['plantree'],
+    ],
+  };
+  for (const lid of QUERY_LESSONS) {
+    const lesson = getLesson(lid);
+    assert(lesson, `${lid}: missing`);
+    assert(lesson.steps.length === 7, `${lid}: expected 7 steps, found ${lesson.steps.length}`);
+    lesson.steps.forEach((step, si) => {
+      const kinds = step.views.map((v) => v.kind);
+      assert(kinds.some((k) => NEW_KINDS.includes(k)), `${lid} step ${si + 1}: no Module 04 view kind (kinds: ${kinds.join(', ')})`);
+      for (const want of required[lid][si]) {
+        assert(kinds.includes(want), `${lid} step ${si + 1}: expected a "${want}" view, found ${kinds.join(', ')}`);
+      }
+    });
+  }
+  // The composite-key B-tree walk: 3 levels, 4 leaves, labels and a marked leaf entry.
+  const walk = getLesson('query-lifecycle').steps[2].views.find((v) => v.kind === 'btree');
+  assert(walk && walk.labels, 'query-lifecycle step 3: btree view should carry composite key labels');
+  assert(walk.tree.depth === 3 && walk.tree.leaves.length === 4, 'query-lifecycle step 3: tree should have 3 levels and 4 leaves (3 pages per seek)');
+  assert(Object.keys(walk.labels).length >= 6 && walk.visited.length === 3 && walk.visited[2] === 'l2', 'query-lifecycle step 3: walk should visit root, internal and the matching leaf');
+  // The 10-row result grid and the LIMIT semantics.
+  const rowsView = getLesson('query-lifecycle').steps[5].views.find((v) => v.kind === 'table');
+  assert(rowsView && rowsView.rows.length === 10, 'query-lifecycle step 6: result grid should hold 10 rows');
+  // vibe check: the new module is searchable by its own vocabulary.
+  const idx = buildSearchIndex();
+  for (const [term, lid] of [['sargable', 'filter-and-fetch'], ['pushdown', 'filter-and-fetch'], ['nested loop', 'join-strategy'], ['hash join', 'join-strategy'], ['tid', 'query-lifecycle'], ['starts_at', 'query-lifecycle']]) {
+    assert(searchIndex(idx, term).some((h) => h.item.lessonId === lid), `"${term}" should find a ${lid} item`);
+  }
 });
 
 test('special pages exist and point at real routes', () => {
@@ -150,7 +200,7 @@ console.log('\n== Search index ==');
 const searchIdx = buildSearchIndex();
 
 test('search index builds for lessons, every step, and both special pages', () => {
-  const need = 15 + totalSteps + 2;
+  const need = 18 + totalSteps + 2;
   assert(searchIdx.length === need, `expected ${need} index items, got ${searchIdx.length}`);
   const byType = { Lesson: 0, Step: 0, Playground: 0, Drill: 0 };
   for (const item of searchIdx) {
@@ -166,7 +216,7 @@ test('search index builds for lessons, every step, and both special pages', () =
     }
     assert(item.titleHay.length > 0, 'missing titleHay');
   }
-  assert(byType.Lesson === 15, `expected 15 lesson items, got ${byType.Lesson}`);
+  assert(byType.Lesson === 18, `expected 18 lesson items, got ${byType.Lesson}`);
   assert(byType.Step === totalSteps, `expected ${totalSteps} step items, got ${byType.Step}`);
   assert(byType.Playground === 1 && byType.Drill === 1, 'special pages missing from index');
   const hrefs = searchIdx.map((i) => i.href);

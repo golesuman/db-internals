@@ -37,8 +37,12 @@ ROOT = Path(__file__).resolve().parent.parent
 SHOTS_DIR = ROOT / ".qa" / "shots"
 DEFAULT_CHROME = "/home/suman/.cache/ms-playwright/chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell"
 CHROME_BIN = os.environ.get("CHROME_BIN") or DEFAULT_CHROME
-EXPECTED_IDS = ["pages-and-heap", "buffer-pool", "btree-anatomy", "btree-splits", "index-when", "index-read-path", "query-planner", "joins", "mvcc",
+EXPECTED_IDS = ["pages-and-heap", "buffer-pool", "btree-anatomy", "btree-splits", "index-when", "index-read-path", "query-planner", "joins",
+                "query-lifecycle", "filter-and-fetch", "join-strategy", "mvcc",
                 "document-stores", "wide-column", "lsm-vs-btree", "columnar-vs-row", "cache-engines", "choosing-a-database"]
+ALL_KINDS = {"pages", "cursor", "btree", "array", "table", "costchips", "plan", "join", "timeline", "annotation", "document", "ring",
+             "lsmtree", "columnstore", "kv", "decision", "sqlbox", "pipeline", "plantree", "filtergate", "heappage", "tidmap", "sargable",
+             "statsbars", "joinways", "nlj", "joinflow", "mergejoin"}
 
 # ---------------------------------------------------------------------------
 # assertions
@@ -324,9 +328,9 @@ def phase_home(cdp, ck, shots=False):
       themeBtns: document.querySelectorAll('#themeBtn .theme-ico').length,
     })
     """)
-    ck.check("shell: skip link, topbar, sidebar, main landmark, 15 lessons, 5 module groups and 2 practice links", shell["skips"] and shell["topbar"] and shell["main"] == "MAIN" and shell["sidebar"] == "ASIDE" and shell["lessons"] == 15 and shell["groups"] == 5 and shell["practice"] == ["#/playground/btree", "#/drill/index"], shell)
-    ck.check("sidebar lists all 5 modules in order (01–05), ending with Beyond Relational", len(shell["moduleHeads"]) == 5 and shell["moduleHeads"][0].startswith("Module 01") and shell["moduleHeads"][4].startswith("Module 05") and "Beyond Relational" in shell["moduleHeads"][4], shell["moduleHeads"])
-    ck.check("shell: progress reads '0 of 15 complete', desktop menu button hidden, ~56px topbar, 272px sidebar", shell["count"] == "0 of 15 complete" and shell["menuHidden"] and 50 <= shell["h"] <= 62 and 260 <= shell["sidebarW"] <= 285, shell)
+    ck.check("shell: skip link, topbar, sidebar, main landmark, 18 lessons, 6 module groups and 2 practice links", shell["skips"] and shell["topbar"] and shell["main"] == "MAIN" and shell["sidebar"] == "ASIDE" and shell["lessons"] == 18 and shell["groups"] == 6 and shell["practice"] == ["#/playground/btree", "#/drill/index"], shell)
+    ck.check("sidebar lists all 6 modules in order (01–06), including Module 04 Inside a Query and ending with Beyond Relational", len(shell["moduleHeads"]) == 6 and shell["moduleHeads"][0].startswith("Module 01") and shell["moduleHeads"][3].startswith("Module 04") and "Inside a Query" in shell["moduleHeads"][3] and shell["moduleHeads"][4].startswith("Module 05") and shell["moduleHeads"][5].startswith("Module 06") and "Beyond Relational" in shell["moduleHeads"][5], shell["moduleHeads"])
+    ck.check("shell: progress reads '0 of 18 complete', desktop menu button hidden, ~56px topbar, 272px sidebar", shell["count"] == "0 of 18 complete" and shell["menuHidden"] and 50 <= shell["h"] <= 62 and 260 <= shell["sidebarW"] <= 285, shell)
     ck.check("theme is light by default and the shortcut hint is set", shell["theme"] == "light" and shell["kbd"] in ("Ctrl K", "⌘K"), shell)
     hier = cdp.evaluate(r'''
     (() => {
@@ -387,7 +391,7 @@ def fetch_lessons(cdp):
 
 def phase_lessons(cdp, ck, shots):
     lessons = fetch_lessons(cdp)
-    ck.check("lessons module exposes 15 lessons with 5–7 steps each", len(lessons) == 15 and [l["id"] for l in lessons] == EXPECTED_IDS and all(5 <= len(l["steps"]) <= 7 for l in lessons), [l["id"] for l in lessons])
+    ck.check("lessons module exposes 18 lessons with 5–7 steps each", len(lessons) == 18 and [l["id"] for l in lessons] == EXPECTED_IDS and all(5 <= len(l["steps"]) <= 7 for l in lessons), [l["id"] for l in lessons])
     cdp.take_errors()
 
     shot_map = {
@@ -400,6 +404,9 @@ def phase_lessons(cdp, ck, shots):
         ("buffer-pool", 2): "lesson-buffer-pool.png",
         ("index-read-path", 3): "lesson-index-read-path.png",
         ("query-planner", 5): "lesson-query-planner.png",
+        ("query-lifecycle", 4): "lesson-query-lifecycle.png",
+        ("filter-and-fetch", 2): "lesson-filter-and-fetch.png",
+        ("join-strategy", 4): "lesson-join-strategy.png",
         ("document-stores", 2): "lesson-document-stores.png",
         ("wide-column", 1): "lesson-wide-column.png",
         ("lsm-vs-btree", 2): "lesson-lsm-vs-btree.png",
@@ -446,7 +453,8 @@ def phase_lessons(cdp, ck, shots):
             kinds = lesson["kinds"][i]
             visited_kinds.update(kinds)
             if shots and (lid, total_no) in shot_map:
-                time.sleep(0.5)
+                # Module 04 diagrams stagger rows in; give them time to settle before the shot.
+                time.sleep(0.95 if lid in ("query-lifecycle", "filter-and-fetch", "join-strategy") else 0.5)
                 cdp.screenshot(shot_map[(lid, total_no)], shots)
             if i < n - 1:
                 if i % 2 == 0:
@@ -468,8 +476,8 @@ def phase_lessons(cdp, ck, shots):
         if broke:
             continue
 
-    ck.check("all 16 view kinds were rendered while walking the course", visited_kinds >= {"pages", "cursor", "btree", "array", "table", "costchips", "plan", "join", "timeline", "annotation", "document", "ring", "lsmtree", "columnstore", "kv", "decision"}, sorted(visited_kinds))
-    ck.check("course has 92 steps in total (15 lessons, 5–7 steps each)", total_steps == 92, total_steps)
+    ck.check("all 28 view kinds were rendered while walking the course", visited_kinds >= ALL_KINDS, sorted(visited_kinds))
+    ck.check("course has 113 steps in total (18 lessons, 5–7 steps each)", total_steps == 113, total_steps)
 
     # ArrowLeft goes back a step; arrow keys are ignored while a dialog is open (covered in search)
     cdp.goto(f"{BASE}/?go=back#/lesson/joins/3")
@@ -530,7 +538,7 @@ def phase_deeplink_and_notfound(cdp, ck):
     cdp.evaluate("location.hash = '#/lesson/no-such-lesson'; true")
     ok = cdp.wait_for("document.querySelector('.notfound') !== null", timeout=5)
     nf = cdp.evaluate("({ h1: document.querySelector('.notfound h1').textContent, text: document.querySelector('.notfound').textContent, side: document.querySelectorAll('.side-link').length, title: document.title })")
-    ck.check("unknown lesson id shows the in-shell not-found view with sidebar intact", ok and "not in the course" in nf["h1"] and nf["side"] == 15 and "Page not found" in nf["title"], nf)
+    ck.check("unknown lesson id shows the in-shell not-found view with sidebar intact", ok and "not in the course" in nf["h1"] and nf["side"] == 18 and "Page not found" in nf["title"], nf)
     ck.check("not-found view offers a way back to lesson 1", cdp.evaluate("!!document.querySelector('.notfound a[href=\"#/lesson/pages-and-heap/1\"]')"))
 
     # unknown route, with markup in the hash: must be shown as text, never parsed as HTML
@@ -554,13 +562,13 @@ def phase_persistence(cdp, ck, shots):
     cdp.evaluate("document.querySelector('#completeBtn').click()")
     time.sleep(0.25)
     after = cdp.evaluate("({ pressed: document.querySelector('#completeBtn').getAttribute('aria-pressed'), label: document.querySelector('#completeBtn').textContent.trim(), done: document.querySelectorAll('.side-link.is-done').length, count: document.querySelector('#sideCount').textContent, pb: document.querySelector('#sideProgress').getAttribute('aria-valuenow'), fill: document.querySelector('#sideProgressFill').style.width, live: document.querySelector('#live').textContent, stored: JSON.parse(localStorage.getItem('dbi:progress:v1') || '{}') })")
-    ck.check("Mark complete toggles the button, sidebar check, counter and progress bar", before["pressed"] == "false" and before["count"] == "0 of 15 complete" and after["pressed"] == "true" and after["done"] == 1 and after["count"] == "1 of 15 complete" and after["pb"] == "1" and after["fill"] not in ("", "0%"), after)
+    ck.check("Mark complete toggles the button, sidebar check, counter and progress bar", before["pressed"] == "false" and before["count"] == "0 of 18 complete" and after["pressed"] == "true" and after["done"] == 1 and after["count"] == "1 of 18 complete" and after["pb"] == "1" and after["fill"] not in ("", "0%"), after)
     ck.check("completion is written to localStorage dbi:progress:v1", isinstance(after["stored"], dict) and "buffer-pool" in after["stored"].get("completed", []), after["stored"])
 
     cdp.reload()
     ok = cdp.wait_for("document.querySelector('#completeBtn') && document.querySelector('#lessonTitle').textContent === 'The Buffer Pool'", timeout=8)
     re1 = cdp.evaluate("({ pressed: document.querySelector('#completeBtn').getAttribute('aria-pressed'), count: document.querySelector('#sideCount').textContent, done: [...document.querySelectorAll('.side-link.is-done')].map((a) => a.dataset.lesson), step: document.querySelector('#stepEyebrow').textContent, hash: location.hash })")
-    ck.check("completion survives a reload (button, sidebar, counter, same step)", ok and re1["pressed"] == "true" and re1["count"] == "1 of 15 complete" and re1["done"] == ["buffer-pool"] and re1["step"] == "Step 1 of 6", re1)
+    ck.check("completion survives a reload (button, sidebar, counter, same step)", ok and re1["pressed"] == "true" and re1["count"] == "1 of 18 complete" and re1["done"] == ["buffer-pool"] and re1["step"] == "Step 1 of 6", re1)
 
     # --- last visited step is remembered
     open_step(cdp, "buffer-pool", 4, 6, "The top of a B+ tree stays hot")
@@ -573,7 +581,7 @@ def phase_persistence(cdp, ck, shots):
     cdp.evaluate("document.querySelector('#completeBtn').click()")
     time.sleep(0.2)
     off = cdp.evaluate("({ pressed: document.querySelector('#completeBtn').getAttribute('aria-pressed'), count: document.querySelector('#sideCount').textContent })")
-    ck.check("toggling off clears the check and the counter", off["pressed"] == "false" and off["count"] == "0 of 15 complete", off)
+    ck.check("toggling off clears the check and the counter", off["pressed"] == "false" and off["count"] == "0 of 18 complete", off)
     cdp.evaluate("document.querySelector('#completeBtn').click()")
     time.sleep(0.2)
 
@@ -665,7 +673,7 @@ def phase_search(cdp, ck):
 
     # every lesson, step, and practice entry is findable + result count sanity
     idx = cdp.evaluate("import('./js/lessons.js').then((m) => { const i = m.buildSearchIndex(); return { n: i.length, types: i.reduce((a, x) => { a[x.type] = (a[x.type] || 0) + 1; return a; }, {}) }; })", await_promise=True)
-    ck.check("search index covers 15 lessons, 92 steps and both practice pages (109 entries)", idx["n"] == 109 and idx["types"].get("Lesson") == 15 and idx["types"].get("Step") == 92 and idx["types"].get("Playground") == 1 and idx["types"].get("Drill") == 1, idx)
+    ck.check("search index covers 18 lessons, 113 steps and both practice pages (133 entries)", idx["n"] == 133 and idx["types"].get("Lesson") == 18 and idx["types"].get("Step") == 113 and idx["types"].get("Playground") == 1 and idx["types"].get("Drill") == 1, idx)
     cdp.evaluate("document.querySelector('#searchBtn').click(); true")
     cdp.wait_for("!document.querySelector('#searchOverlay').hidden", timeout=3)
     cdp.evaluate("document.querySelector('#searchInput').value = ''; document.querySelector('#searchInput').dispatchEvent(new Event('input', { bubbles: true })); true")
@@ -813,6 +821,325 @@ def phase_drill(cdp, ck, shots):
     ck.check("no console errors in drill checks", not cdp.take_errors(), cdp.errors)
 
 
+def phase_query_module(cdp, ck, shots):
+    """Module 04 (Inside a Query): the new view kinds render rich, stateful diagrams."""
+    lessons = {l["id"]: l for l in fetch_lessons(cdp)}
+
+    def open_(lid, n):
+        titles = lessons[lid]["steps"]
+        return open_step(cdp, lid, n, len(titles), titles[n - 1])
+
+    # --- query-lifecycle: pipeline, plan, composite B-tree, buffer pool, gate, LIMIT, bill
+    ck.check("[query-lifecycle] step 1 opens", open_("query-lifecycle", 1))
+    q1 = cdp.evaluate(r"""
+    ({
+      sqlLines: document.querySelectorAll('.v-sqlbox .sql-line').length,
+      sqlActive: document.querySelectorAll('.v-sqlbox .sql-line.is-active').length,
+      stages: document.querySelectorAll('.v-pipeline .pipe-stage').length,
+      active: document.querySelectorAll('.v-pipeline .pipe-stage.s-active').length,
+      token: document.querySelectorAll('.v-pipeline .pipe-token').length,
+      tokenInActive: [...document.querySelectorAll('.v-pipeline .pipe-stage.s-active')].some((s) => s.querySelector('.pipe-token')),
+      icons: document.querySelectorAll('.v-pipeline .pipe-stage .pipe-ico .dbi-ico').length,
+      links: document.querySelectorAll('.v-pipeline .pipe-link').length,
+      keyword: document.querySelectorAll('.v-sqlbox .sql-k').length,
+      str: document.querySelectorAll('.v-sqlbox .sql-s').length,
+      num: document.querySelectorAll('.v-sqlbox .sql-n').length,
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+    })
+    """)
+    ck.check("[query-lifecycle] step 1: SQL card with 6 lines (keywords/strings/numbers highlighted) + 8-stage icon pipeline with 7 connectors and a token on the active stage",
+             q1["sqlLines"] == 6 and q1["sqlActive"] == 0 and q1["keyword"] >= 4 and q1["str"] == 1 and q1["num"] >= 2 and q1["stages"] == 8 and q1["active"] == 1 and q1["links"] == 7 and q1["token"] == 1 and q1["tokenInActive"] and q1["icons"] == 8 and not q1["overflow"], q1)
+
+    open_("query-lifecycle", 2)
+    q2 = cdp.evaluate(r"""
+    ({
+      rows: document.querySelectorAll('.v-plantree .pt-row').length,
+      cards: document.querySelectorAll('.v-plantree .pt-card').length,
+      hi: document.querySelectorAll('.v-plantree .pt-card.is-hi').length,
+      rails: document.querySelectorAll('.v-plantree .pt-rail').length,
+      elbows: document.querySelectorAll('.v-plantree .pt-elbow').length,
+      ops: [...document.querySelectorAll('.v-plantree .pt-op')].map((e) => e.textContent),
+      text: document.querySelector('.v-plantree').textContent,
+      sqlActive: document.querySelectorAll('.v-sqlbox .sql-line.is-active').length,
+      activeText: [...document.querySelectorAll('.v-sqlbox .sql-line.is-active')].map((e) => e.textContent.trim()).join(' '),
+    })
+    """)
+    ck.check("[query-lifecycle] step 2: plan tree draws Limit → Index Scan with connectors, Index Scan highlighted, SQL FROM/WHERE lines lit, no Sort node",
+             q2["rows"] == 2 and q2["cards"] == 2 and q2["hi"] == 1 and q2["rails"] >= 1 and q2["elbows"] == 1 and q2["ops"] == ["Limit", "Index Scan"] and "rows≈40" in q2["text"] and q2["sqlActive"] == 3 and "FROM" in q2["activeText"] and "WHERE" in q2["activeText"], q2)
+
+    open_("query-lifecycle", 3)
+    q3 = cdp.evaluate(r"""
+    ({
+      nodes: document.querySelectorAll('.v-btree .bt-node').length,
+      visited: document.querySelectorAll('.v-btree .bt-node.is-visited').length,
+      dim: document.querySelectorAll('.v-btree .bt-node.is-dim').length,
+      labels: [...document.querySelectorAll('.v-btree .bt-cell text')].map((t) => t.textContent),
+      mark: [...document.querySelectorAll('.v-btree .bt-cell.tone-good')].map((t) => t.textContent),
+      good: document.querySelectorAll('.v-btree .bt-cell.tone-good').length,
+      activeEdges: document.querySelectorAll('.v-btree .bt-edge.is-active').length,
+      aria: document.querySelector('.v-btree svg').getAttribute('aria-label'),
+      activeSql: [...document.querySelectorAll('.v-sqlbox .sql-line.is-active')].map((e) => e.textContent).join(' '),
+    })
+    """)
+    ck.check("[query-lifecycle] step 3: composite btree walk visits root → internal → leaf (3 nodes), marks leaf entry 42,28, dims the rest, shows composite labels",
+             q3["nodes"] == 7 and q3["visited"] == 3 and q3["good"] == 1 and q3["mark"] == ["42,28"] and q3["dim"] == 4 and q3["activeEdges"] >= 2 and "42,28" in q3["labels"] and "42,28" in q3["aria"] and "WHERE" in q3["activeSql"], q3)
+
+    open_("query-lifecycle", 4)
+    q4 = cdp.evaluate(r"""
+    ({
+      stages: document.querySelectorAll('.v-pipeline .pipe-stage').length,
+      miss: document.querySelectorAll('.v-pipeline .pipe-stage.s-miss').length,
+      token: document.querySelectorAll('.v-pipeline .pipe-token').length,
+      slots: document.querySelectorAll('.v-heappage .hp-slot').length,
+      activeSlots: document.querySelectorAll('.v-heappage .hp-slot.s-active').length,
+      dimSlots: document.querySelectorAll('.v-heappage .hp-slot.s-dim').length,
+      ptr: document.querySelectorAll('.v-heappage .hp-ptr').length,
+      ptrText: (document.querySelector('.v-heappage .hp-ptr') || {}).textContent || '',
+      tid: [...document.querySelectorAll('.v-heappage .hp-tid')].map((e) => e.textContent),
+      activeFields: (document.querySelector('.v-heappage .hp-slot.s-active .hp-fields') || {}).textContent || '',
+      pipeText: document.querySelector('.v-pipeline').textContent,
+    })
+    """)
+    ck.check("[query-lifecycle] step 4: TID pipeline shows buffer pool MISS → disk read → frame → heap page; heap page 7 renders 6 numbered slots with slot 3 active and its row values",
+             q4["stages"] == 5 and q4["miss"] == 1 and q4["token"] == 1 and q4["slots"] == 6 and q4["activeSlots"] == 1 and q4["dimSlots"] == 5 and q4["ptr"] == 1 and "TID (7, 3)" in q4["ptrText"] and q4["tid"][2] == "7:3" and "hosp 42" in q4["activeFields"] and "12-28 09:10" in q4["activeFields"] and "MISS" in q4["pipeText"] and "Disk read" in q4["pipeText"], q4)
+
+    open_("query-lifecycle", 5)
+    q5 = cdp.evaluate(r"""
+    ({
+      rows: document.querySelectorAll('.v-filtergate .fg-row').length,
+      pass: document.querySelectorAll('.v-filtergate .fg-row.s-pass').length,
+      drop: document.querySelectorAll('.v-filtergate .fg-row.s-drop').length,
+      preds: document.querySelectorAll('.v-filtergate .fg-pred').length,
+      testsOk: document.querySelectorAll('.v-filtergate .fg-test.ok').length,
+      testsNo: document.querySelectorAll('.v-filtergate .fg-test.no').length,
+      verdicts: [...document.querySelectorAll('.v-filtergate .fg-verdict')].map((e) => e.textContent.trim()),
+      counters: [...document.querySelectorAll('.v-filtergate .cost-chip')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+      gateIcon: document.querySelectorAll('.v-filtergate .fg-head-ic .dbi-ico').length,
+    })
+    """)
+    ck.check("[query-lifecycle] step 5: filter gate tests 6 rows with two predicate checks each, 3 PASS / 3 DROP, counters examined 6 · kept 3 · dropped 3",
+             q5["rows"] == 6 and q5["pass"] == 3 and q5["drop"] == 3 and q5["preds"] == 2 and q5["testsOk"] == 8 and q5["testsNo"] == 4 and q5["verdicts"].count("PASS") == 3 and q5["verdicts"].count("DROP") == 3 and any("examined" in c and "6" in c for c in q5["counters"]) and any("kept" in c and "3" in c for c in q5["counters"]) and q5["gateIcon"] == 1, q5)
+
+    open_("query-lifecycle", 6)
+    q6 = cdp.evaluate(r"""
+    ({
+      rows: document.querySelectorAll('.v-table .tb-row:not(.tb-headrow)').length,
+      heads: [...document.querySelectorAll('.v-table .tb-headrow .tb-cell')].map((e) => e.textContent),
+      goodRows: document.querySelectorAll('.v-table .tb-row.s-good').length,
+      dense: document.querySelectorAll('.v-table.is-dense').length,
+      planOps: [...document.querySelectorAll('.v-plantree .pt-op')].map((e) => e.textContent),
+      hi: document.querySelectorAll('.v-plantree .pt-card.is-hi').length,
+      badges: [...document.querySelectorAll('.v-plantree .pt-badge')].map((e) => e.textContent),
+      caption: (document.querySelector('.view-plantree .view-caption') || {}).textContent || '',
+    })
+    """)
+    ck.check("[query-lifecycle] step 6: Limit highlighted above Index Scan, compact result grid holds 10 rows, 'no Sort' + 'stops at row 10' badges shown",
+             q6["rows"] == 10 and q6["heads"] == ["id", "starts_at"] and q6["planOps"] == ["Limit", "Index Scan"] and q6["hi"] == 1 and "stops at row 10" in q6["badges"] and "no Sort needed" in q6["badges"] and "no Sort" in q6["caption"] and q6["goodRows"] == 1 and q6["dense"] == 1, q6)
+
+    open_("query-lifecycle", 7)
+    q7 = cdp.evaluate(r"""
+    ({
+      bars: document.querySelectorAll('.v-statsbars .sb-row').length,
+      bad: document.querySelectorAll('.v-statsbars .sb-row.tone-bad').length,
+      good: document.querySelectorAll('.v-statsbars .sb-row.tone-good').length,
+      widths: [...document.querySelectorAll('.v-statsbars .sb-row')].map((r) => r.style.getPropertyValue('--w')),
+      vals: [...document.querySelectorAll('.v-statsbars .sb-val')].map((e) => e.textContent),
+      scale: document.querySelector('.v-statsbars').dataset.scale,
+    })
+    """)
+    ck.check("[query-lifecycle] step 7: the bill renders 5 log-scale bars (index 3, heap 8, total 11, seq scan 125,000, non-sargable 125,000)",
+             q7["bars"] == 5 and q7["scale"] == "log" and q7["good"] == 1 and q7["bad"] == 2 and all(w.endswith("%") for w in q7["widths"]) and any("125,000" in v for v in q7["vals"]) and any("11 pages" in v for v in q7["vals"]), q7)
+
+    # --- filter-and-fetch: heap scan gate, pushdown, sargable, TID map, index-only, funnel
+    ck.check("[filter-and-fetch] step 2 opens", open_("filter-and-fetch", 2))
+    f2 = cdp.evaluate(r"""
+    ({
+      slots: document.querySelectorAll('.v-heappage .hp-slot').length,
+      passSlots: document.querySelectorAll('.v-heappage .hp-slot.s-pass').length,
+      dropSlots: document.querySelectorAll('.v-heappage .hp-slot.s-drop').length,
+      rows: document.querySelectorAll('.v-filtergate .fg-row').length,
+      pass: document.querySelectorAll('.v-filtergate .fg-row.s-pass').length,
+      drop: document.querySelectorAll('.v-filtergate .fg-row.s-drop').length,
+      counters: [...document.querySelectorAll('.v-filtergate .cost-chip')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+    })
+    """)
+    ck.check("[filter-and-fetch] step 2: heap page 12 shows 6 slots (2 PASS / 4 DROP) and the filter gate tests the same 6 rows with examined 6 · kept 2",
+             f2["slots"] == 6 and f2["passSlots"] == 2 and f2["dropSlots"] == 4 and f2["rows"] == 6 and f2["pass"] == 2 and f2["drop"] == 4 and any("examined" in c and "6" in c for c in f2["counters"]) and any("kept" in c and "2" in c for c in f2["counters"]), f2)
+
+    open_("filter-and-fetch", 3)
+    f3 = cdp.evaluate(r"""
+    ({
+      rows: document.querySelectorAll('.v-filtergate .fg-row').length,
+      drop: document.querySelectorAll('.v-filtergate .fg-row.s-drop').length,
+      pass: document.querySelectorAll('.v-filtergate .fg-row.s-pass').length,
+      outs: [...document.querySelectorAll('.v-filtergate .fg-out')].map((e) => e.textContent),
+      outDrop: document.querySelectorAll('.v-filtergate .fg-row.s-drop .fg-out').length,
+    })
+    """)
+    ck.check("[filter-and-fetch] step 3: pushdown rejects 3 leaf keys with 'no heap fetch' and emits 2 TIDs for the fetch",
+             f3["rows"] == 5 and f3["drop"] == 3 and f3["pass"] == 2 and f3["outDrop"] == 3 and f3["outs"].count("no heap fetch") == 3, f3)
+
+    open_("filter-and-fetch", 4)
+    f4 = cdp.evaluate(r"""
+    ({
+      panels: document.querySelectorAll('.v-sargable .sg-panel').length,
+      good: document.querySelectorAll('.v-sargable .sg-panel.tone-good').length,
+      bad: document.querySelectorAll('.v-sargable .sg-panel.tone-bad').length,
+      exOk: document.querySelectorAll('.v-sargable .sg-ex.is-ok').length,
+      exNo: document.querySelectorAll('.v-sargable .sg-ex.is-no').length,
+      nodes: document.querySelectorAll('.v-sargable .sg-node').length,
+      flow: document.querySelectorAll('.v-sargable .sg-step').length,
+      text: document.querySelector('.v-sargable').textContent,
+    })
+    """)
+    ck.check("[filter-and-fetch] step 4: sargable compare draws a green seek panel and a red no-seek panel with example predicates, plan-node chips and a mini flow",
+             f4["panels"] == 2 and f4["good"] == 1 and f4["bad"] == 1 and f4["exOk"] == 2 and f4["exNo"] == 2 and f4["nodes"] == 2 and f4["flow"] == 6 and "Index Cond" in f4["text"] and "Filter:" in f4["text"], f4)
+
+    open_("filter-and-fetch", 5)
+    f5 = cdp.evaluate(r"""
+    ({
+      groups: document.querySelectorAll('.v-tidmap .tm-group').length,
+      tids: [...document.querySelectorAll('.v-tidmap .tm-tid-chip')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+      fetches: [...document.querySelectorAll('.v-tidmap .tm-fetch')].map((e) => e.textContent),
+      arrows: document.querySelectorAll('.v-tidmap .tm-arrow').length,
+      pages: [...document.querySelectorAll('.v-tidmap .tm-page-head')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+      counters: [...document.querySelectorAll('.v-tidmap .cost-chip')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+    })
+    """)
+    ck.check("[filter-and-fetch] step 5: three TIDs map to two heap pages with three arrows, two fetch badges and counters (3 TIDs · 2 pages · 2 fetches)",
+             f5["groups"] == 2 and len(f5["tids"]) == 3 and f5["arrows"] == 3 and f5["fetches"] == ["1st fetch", "2nd fetch"] and any("page 7" in p for p in f5["pages"]) and any("page 14" in p for p in f5["pages"]) and any("distinct pages" in c and "2" in c for c in f5["counters"]), f5)
+
+    open_("filter-and-fetch", 6)
+    f6 = cdp.evaluate(r"""
+    ({
+      ops: [...document.querySelectorAll('.v-plantree .pt-op')].map((e) => e.textContent),
+      badges: [...document.querySelectorAll('.v-plantree .pt-badge')].map((e) => e.textContent),
+      hi: document.querySelectorAll('.v-plantree .pt-card.is-hi').length,
+    })
+    """)
+    ck.check("[filter-and-fetch] step 6: Index Only Scan plan highlights 'Heap Fetches: 0' under Limit",
+             f6["ops"] == ["Limit", "Index Only Scan"] and f6["hi"] == 1 and "Heap Fetches: 0" in f6["badges"], f6)
+
+    open_("filter-and-fetch", 7)
+    f7 = cdp.evaluate(r"""
+    ({
+      bars: document.querySelectorAll('.v-statsbars .sb-row').length,
+      labels: [...document.querySelectorAll('.v-statsbars .sb-label')].map((e) => e.textContent),
+      notes: document.querySelectorAll('.v-statsbars .sb-note').length,
+    })
+    """)
+    ck.check("[filter-and-fetch] step 7: rows-examined funnel has 5 bars from table rows to returned with stage notes",
+             f7["bars"] == 5 and f7["labels"] == ["table rows", "leaf keys scanned", "heap rows examined", "passed filter", "returned"] and f7["notes"] == 3, f7)
+
+    # --- join-strategy: joinways, estimates, nested loop, hash flow, merge, pushdown, bad stats
+    ck.check("[join-strategy] step 1 opens", open_("join-strategy", 1))
+    j1 = cdp.evaluate(r"""
+    ({
+      cards: document.querySelectorAll('.v-joinways .jw-card').length,
+      names: [...document.querySelectorAll('.v-joinways .jw-name')].map((e) => e.textContent),
+      dots: document.querySelectorAll('.v-joinways .jw-dots i').length,
+      buckets: document.querySelectorAll('.v-joinways .jw-buckets i').length,
+      lanes: document.querySelectorAll('.v-joinways .jw-lane').length,
+      costs: [...document.querySelectorAll('.v-joinways .jw-cost')].map((e) => e.textContent),
+      notes: document.querySelectorAll('.v-annotation .note-pill').length,
+    })
+    """)
+    ck.check("[join-strategy] step 1: three join cards (nested loop, hash, merge) with mini diagrams, big-O chips and a note",
+             j1["cards"] == 3 and j1["names"] == ["Nested Loop", "Hash Join", "Merge Join"] and j1["dots"] == 16 and j1["buckets"] == 4 and j1["lanes"] == 2 and len(j1["costs"]) == 3 and j1["notes"] == 1, j1)
+
+    open_("join-strategy", 2)
+    j2 = cdp.evaluate(r"""
+    ({
+      bars: document.querySelectorAll('.v-statsbars .sb-row').length,
+      labels: [...document.querySelectorAll('.v-statsbars .sb-label')].map((e) => e.textContent),
+    })
+    """)
+    ck.check("[join-strategy] step 2: estimate bars show 10M → 200k appointments and 20k → 1k doctors then the ~10k join output",
+             j2["bars"] == 5 and "appointments filtered" in j2["labels"] and "doctors filtered" in j2["labels"] and "join output" in j2["labels"], j2)
+
+    open_("join-strategy", 3)
+    j3 = cdp.evaluate(r"""
+    ({
+      outer: document.querySelectorAll('.v-nlj .nlj-side.is-outer .nlj-row').length,
+      active: document.querySelectorAll('.v-nlj .nlj-side.is-outer .nlj-row.is-active').length,
+      inner: document.querySelectorAll('.v-nlj .nlj-side.is-inner .nlj-row').length,
+      out: document.querySelectorAll('.v-nlj .nlj-side.is-out .nlj-out').length,
+      probe: (document.querySelector('.v-nlj .nlj-probe') || {}).textContent || '',
+      lines: document.querySelectorAll('.v-nlj .nlj-line').length,
+      counters: document.querySelectorAll('.v-nlj .cost-chip').length,
+    })
+    """)
+    ck.check("[join-strategy] step 3: nested loop shows 3 outer rows (1 active) → index-seek probe → 4 inner matches → 3 output rows with counters",
+             j3["outer"] == 3 and j3["active"] == 1 and j3["inner"] == 4 and j3["out"] == 3 and "Index Seek" in j3["probe"] and j3["lines"] == 2 and j3["counters"] == 4, j3)
+
+    open_("join-strategy", 4)
+    j4 = cdp.evaluate(r"""
+    ({
+      buckets: document.querySelectorAll('.v-joinflow .jf-bucket').length,
+      probeActive: document.querySelectorAll('.v-joinflow .jf-bucket.s-probe').length,
+      buildRows: document.querySelectorAll('.v-joinflow .jf-grid:first-child .jf-card .jf-row').length,
+      probeRows: document.querySelectorAll('.v-joinflow .jf-row.is-active').length,
+      out: document.querySelectorAll('.v-joinflow .jf-out-item').length,
+      mem: document.querySelectorAll('.v-joinflow .jf-mem').length,
+      memFill: (document.querySelector('.v-joinflow .jf-mem-track i') || { style: {} }).style.width || '',
+      rails: document.querySelectorAll('.v-joinflow .jf-rail i').length,
+      counters: document.querySelectorAll('.v-joinflow .cost-chip').length,
+    })
+    """)
+    ck.check("[join-strategy] step 4: hash join flow builds 4 buckets from 1,000 doctors, probes with the active appointment row, streams 2 matches and shows the work_mem meter",
+             j4["buckets"] == 4 and j4["probeActive"] == 1 and j4["buildRows"] == 3 and j4["probeRows"] == 1 and j4["out"] == 2 and j4["mem"] == 1 and j4["memFill"] == "24%" and j4["rails"] == 2 and j4["counters"] == 4, j4)
+
+    open_("join-strategy", 5)
+    j5 = cdp.evaluate(r"""
+    ({
+      lanes: document.querySelectorAll('.v-mergejoin .mj-lane').length,
+      cells: document.querySelectorAll('.v-mergejoin .mj-cell').length,
+      active: document.querySelectorAll('.v-mergejoin .mj-cell.is-active').length,
+      done: document.querySelectorAll('.v-mergejoin .mj-cell.is-done').length,
+      ptrs: [...document.querySelectorAll('.v-mergejoin .mj-ptr')].map((e) => e.style.gridColumn),
+      compare: (document.querySelector('.v-mergejoin .mj-compare') || {}).textContent || '',
+      out: document.querySelectorAll('.v-mergejoin .mj-out .jf-out-item').length,
+      inputs: document.querySelectorAll('.v-mergejoin .mj-inp').length,
+      counters: document.querySelectorAll('.v-mergejoin .cost-chip').length,
+    })
+    """)
+    ck.check("[join-strategy] step 5: merge join draws two sorted lanes (5 + 6 cells) with one pointer each on d77, a compare strip, 3 matches and counters",
+             j5["lanes"] == 2 and j5["cells"] == 11 and j5["active"] == 2 and j5["done"] == 4 and j5["ptrs"] == ["2", "4"] and "d77 = d77" in j5["compare"] and j5["out"] == 3 and j5["inputs"] == 2 and j5["counters"] == 4, j5)
+
+    open_("join-strategy", 6)
+    j6 = cdp.evaluate(r"""
+    ({
+      sqlActive: document.querySelectorAll('.v-sqlbox .sql-line.is-active').length,
+      sqlLines: document.querySelectorAll('.v-sqlbox .sql-line').length,
+      rows: document.querySelectorAll('.v-plantree .pt-row').length,
+      ops: [...document.querySelectorAll('.v-plantree .pt-op')].map((e) => e.textContent),
+      conds: [...document.querySelectorAll('.v-plantree .pt-cond')].map((e) => e.textContent),
+      rails: document.querySelectorAll('.v-plantree .pt-rail').length,
+      elbows: document.querySelectorAll('.v-plantree .pt-elbow').length,
+      hi: document.querySelectorAll('.v-plantree .pt-card.is-hi').length,
+    })
+    """)
+    ck.check("[join-strategy] step 6: pushdown shows the SQL with 2 WHERE lines lit and a 4-node Hash Join plan (Hash → Index Scan, Seq Scan) with tree connectors",
+             j6["sqlLines"] == 6 and j6["sqlActive"] == 2 and j6["rows"] == 4 and j6["ops"] == ["Hash Join", "Hash", "Index Scan", "Seq Scan"] and j6["hi"] == 1 and j6["rails"] >= 3 and j6["elbows"] == 3 and any("hospital_id = 42" in c for c in j6["conds"]) and any("starts_at >=" in c for c in j6["conds"]), j6)
+
+    open_("join-strategy", 7)
+    j7 = cdp.evaluate(r"""
+    ({
+      rows: document.querySelectorAll('.v-plantree .pt-row').length,
+      bad: document.querySelectorAll('.v-plantree .pt-card.tone-bad').length,
+      metrics: document.querySelectorAll('.v-plantree .pt-m').length,
+      metricText: document.querySelector('.v-plantree').textContent,
+      notes: document.querySelectorAll('.v-annotation .note-pill').length,
+      noteTones: [...document.querySelectorAll('.v-annotation .note-pill')].map((e) => e.className),
+    })
+    """)
+    ck.check("[join-strategy] step 7: bad-estimate plan shows Nested Loop + 2 child nodes all in bad tone with rows≈ / actual / loops metrics and 4 EXPLAIN notes",
+             j7["rows"] == 3 and j7["bad"] == 3 and j7["metrics"] >= 7 and "2,000,000" in j7["metricText"] and "loops" in j7["metricText"] and j7["notes"] == 4 and any("tone-bad" in c for c in j7["noteTones"]), j7)
+
+    errs = cdp.take_errors()
+    ck.check("no console errors while checking Module 04 visuals", not errs, "; ".join(errs[:4]))
+
+
 def phase_mobile(cdp, ck, shots):
     lessons = cdp.evaluate("import('./js/lessons.js').then((m) => m.LESSONS.map((l) => ({ id: l.id, steps: l.steps.map((s) => s.title) })))", await_promise=True)
     cdp.metrics(390, 844, mobile=True)
@@ -875,7 +1202,35 @@ def phase_mobile(cdp, ck, shots):
             over = cdp.evaluate("({ sw: document.documentElement.scrollWidth, w: window.innerWidth, right: Math.max(...[...document.querySelectorAll('.view, .step-panel, .stage-card, .step-strip, .meta-chips')].map((e) => Math.round(e.getBoundingClientRect().right))) })")
             if over["sw"] > over["w"] + 1:
                 offenders.append(f"{lesson['id']}#{i + 1}: scrollWidth {over['sw']} > {over['w']} (rightmost element at {over['right']})")
-    ck.check(f"mobile: all {sum(len(l['steps']) for l in lessons)} steps (15 lessons) render at 390px with no horizontal page overflow", not offenders, "; ".join(offenders[:10]))
+    ck.check(f"mobile: all {sum(len(l['steps']) for l in lessons)} steps ({len(lessons)} lessons) render at 390px with no horizontal page overflow", not offenders, "; ".join(offenders[:10]))
+
+    # Module 04: the new diagrams stack cleanly on a phone (no page overflow, no clipped cards)
+    for lid, step_no in (("query-lifecycle", 5), ("filter-and-fetch", 5), ("join-strategy", 4)):
+        lesson = next(l for l in lessons if l["id"] == lid)
+        n = len(lesson["steps"])
+        if not open_step(cdp, lid, step_no, n, lesson["steps"][step_no - 1], timeout=6):
+            ck.check(f"mobile: {lid} step {step_no} renders for the new-view check", False)
+            continue
+        time.sleep(0.2)
+        st = cdp.evaluate(r"""
+        (() => {
+          const stage = document.querySelector('#stage').getBoundingClientRect();
+          const views = [...document.querySelectorAll('#stageViews .view')].map((v) => v.getBoundingClientRect());
+          const bodies = [...document.querySelectorAll('#stageViews .view-body > div')];
+          const over = bodies.filter((b) => b.scrollWidth > b.clientWidth + 2).map((b) => b.className);
+          return {
+            sw: document.documentElement.scrollWidth, w: window.innerWidth,
+            views: views.length,
+            maxRight: Math.max(...views.map((r) => Math.round(r.right))),
+            stageRight: Math.round(stage.right),
+            minW: Math.min(...views.map((r) => Math.round(r.width))),
+            over,
+            rows: document.querySelectorAll('#stageViews .fg-row, #stageViews .hp-slot, #stageViews .jf-bucket, #stageViews .tm-group').length,
+          };
+        })()
+        """)
+        ck.check(f"mobile: {lid} step {step_no} — new diagram fits the stage ({st['views']} views, narrowest {st['minW']}px, no inner overflow)",
+                 st["sw"] <= 391 and st["views"] >= 1 and st["maxRight"] <= st["stageRight"] + 1 and st["minW"] >= 260 and not st["over"] and st["rows"] >= 1, st)
 
     # a wide tree is pannable inside its own frame on mobile (never widens the page)
     open_step(cdp, "btree-anatomy", 4, 6, "A lookup walks three pages")
@@ -985,6 +1340,7 @@ def main():
         ck.phase("search", lambda: phase_search(client, ck))
         ck.phase("B+ tree playground", lambda: phase_playground(client, ck, shots))
         ck.phase("index decision drill", lambda: phase_drill(client, ck, shots))
+        ck.phase("Module 04 visuals (Inside a Query)", lambda: phase_query_module(client, ck, shots))
         ck.phase("mobile 390×844", lambda: phase_mobile(client, ck, shots))
 
         leftover = client.take_errors()
@@ -993,6 +1349,7 @@ def main():
             wanted = ["01-desktop-pages.png", "02-desktop-btree-anatomy.png", "03-desktop-btree-split.png", "04-desktop-index-when.png", "05-desktop-joins.png",
                       "06-desktop-mvcc.png", "07-desktop-playground.png", "08-desktop-drill.png", "09-desktop-dark.png", "10-mobile.png",
                       "lesson-buffer-pool.png", "lesson-index-read-path.png", "lesson-query-planner.png",
+                      "lesson-query-lifecycle.png", "lesson-filter-and-fetch.png", "lesson-join-strategy.png",
                       "lesson-document-stores.png", "lesson-wide-column.png", "lesson-lsm-vs-btree.png", "lesson-columnar-vs-row.png",
                       "lesson-cache-engines.png", "lesson-choosing-a-database.png", "13-desktop-sidebar.png"]
             missing = [n for n in wanted if not (SHOTS_DIR / n).exists() or (SHOTS_DIR / n).stat().st_size < 5000]

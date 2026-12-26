@@ -50,6 +50,59 @@ const T_AFTER_130 = (() => {
 
 const t150 = T_10_150.tree;
 
+// Composite-key appointments index used by Module 04. Hand-built 3-level tree
+// (root -> internal -> leaf, 4 leaves, order 3) so a seek reads exactly three
+// index pages and every leaf sits on the same level. Keys are
+// "hospital_id|YYYY-MM-DD"; labels abbreviate them to "hospital,day" (Dec 2026).
+const APPT_INDEX_LABELS = {
+  '41|2026-12-30': '41,30',
+  '42|2026-12-20': '42,20',
+  '42|2026-12-21': '42,21',
+  '42|2026-12-28': '42,28',
+  '42|2026-12-29': '42,29',
+  '42|2026-12-30': '42,30',
+  '42|2026-12-31': '42,31',
+  '43|2026-12-28': '43,28',
+  '43|2026-12-29': '43,29',
+  '44|2026-12-30': '44,30',
+  '44|2026-12-31': '44,31',
+};
+const T_APPT_INDEX = {
+  order: 3, minKeys: 1, rootId: 'r', depth: 3, size: 11, leaves: ['l1', 'l2', 'l3', 'l4'],
+  nodes: {
+    r: { id: 'r', leaf: false, level: 0, keys: ['42|2026-12-31'], children: ['n1', 'n2'] },
+    n1: { id: 'n1', leaf: false, level: 1, keys: ['42|2026-12-28'], children: ['l1', 'l2'] },
+    n2: { id: 'n2', leaf: false, level: 1, keys: ['44|2026-12-30'], children: ['l3', 'l4'] },
+    l1: { id: 'l1', leaf: true, level: 2, keys: ['41|2026-12-30', '42|2026-12-20', '42|2026-12-21'], next: 'l2' },
+    l2: { id: 'l2', leaf: true, level: 2, keys: ['42|2026-12-28', '42|2026-12-29', '42|2026-12-30'], next: 'l3' },
+    l3: { id: 'l3', leaf: true, level: 2, keys: ['42|2026-12-31', '43|2026-12-28', '43|2026-12-29'], next: 'l4' },
+    l4: { id: 'l4', leaf: true, level: 2, keys: ['44|2026-12-30', '44|2026-12-31'], next: null },
+  },
+  stats: { depth: 3, nodes: 7, leaves: 4, keys: 11, order: 3, leafFill: 92 },
+};
+
+// The Module 04 running query, written once and reused by sqlbox views.
+const SQL_LIFECYCLE = [
+  { code: 'SELECT id, starts_at', clause: 'select' },
+  { code: 'FROM appointments', clause: 'from' },
+  { code: 'WHERE hospital_id = 42', clause: 'where' },
+  { code: "  AND starts_at >= '2026-12-28'", clause: 'where' },
+  { code: 'ORDER BY starts_at', clause: 'order' },
+  { code: 'LIMIT 10;', clause: 'limit' },
+];
+const RESULT_ROWS = [
+  ['1042', '2026-12-28 09:10'],
+  ['1045', '2026-12-28 09:40'],
+  ['1051', '2026-12-29 08:15'],
+  ['1058', '2026-12-29 09:00'],
+  ['1063', '2026-12-29 11:30'],
+  ['1071', '2026-12-30 08:45'],
+  ['1077', '2026-12-30 10:05'],
+  ['1082', '2026-12-30 14:20'],
+  ['1088', '2026-12-31 09:15'],
+  ['1090', '2026-12-31 10:40'],
+];
+
 // ---------------------------------------------------------------------------
 // modules
 
@@ -57,8 +110,9 @@ export const MODULES = [
   { id: 'storage', index: '01', name: 'Storage', blurb: 'Pages, heaps and the memory in front of the disk.', lessons: ['pages-and-heap', 'buffer-pool'] },
   { id: 'btree', index: '02', name: 'B+ Trees & Indexes', blurb: 'The sorted structure that turns a scan into a seek.', lessons: ['btree-anatomy', 'btree-splits', 'index-when', 'index-read-path'] },
   { id: 'execution', index: '03', name: 'Query Execution', blurb: 'How the planner chooses, and how joins actually run.', lessons: ['query-planner', 'joins'] },
-  { id: 'concurrency', index: '04', name: 'Concurrency', blurb: 'Snapshots, row versions and the cleanup that keeps up.', lessons: ['mvcc'] },
-  { id: 'beyond', index: '05', name: 'Beyond Relational', blurb: 'Documents, wide-column, LSM, columnar and cache engines — what each one optimises.', lessons: ['document-stores', 'wide-column', 'lsm-vs-btree', 'columnar-vs-row', 'cache-engines', 'choosing-a-database'] },
+  { id: 'query', index: '04', name: 'Inside a Query', blurb: 'Follow one SELECT from the client to the page: parse, plan, seek, fetch, filter, return — and how the planner picks a join.', lessons: ['query-lifecycle', 'filter-and-fetch', 'join-strategy'] },
+  { id: 'concurrency', index: '05', name: 'Concurrency', blurb: 'Snapshots, row versions and the cleanup that keeps up.', lessons: ['mvcc'] },
+  { id: 'beyond', index: '06', name: 'Beyond Relational', blurb: 'Documents, wide-column, LSM, columnar and cache engines — what each one optimises.', lessons: ['document-stores', 'wide-column', 'lsm-vs-btree', 'columnar-vs-row', 'cache-engines', 'choosing-a-database'] },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1835,7 +1889,707 @@ export const LESSONS = [
   },
 
   // =========================================================================
-  // 9. mvcc
+  // 9. query-lifecycle
+  // =========================================================================
+  {
+    id: 'query-lifecycle',
+    module: 'query',
+    title: 'One SELECT, End to End',
+    subtitle: 'Follow one query from the client to a heap page and back: parse, plan, seek, fetch, filter, limit.',
+    minutes: 8,
+    level: 'Working knowledge',
+    diagramLabel: 'One SELECT end to end: pipeline, plan, B-tree descent, heap fetch, filter and LIMIT',
+    engineNotes: [
+      { engine: 'PostgreSQL', note: 'A row is addressed by a TID `(page, slot)`; `EXPLAIN (ANALYZE, BUFFERS)` separates `Index Cond` from `Filter` and reports buffers hit and read.' },
+      { engine: 'MySQL · InnoDB', note: 'Secondary indexes store the primary key, so a row fetch is another B-tree lookup in the clustered index; `Using index condition` marks pushdown.' },
+      { engine: 'SQL Server', note: '`Index Seek` reads the B-tree; a missing column costs a `Key Lookup` or `RID Lookup` per row, and `SET STATISTICS IO ON` reports logical page reads.' },
+      { engine: 'MongoDB', note: '`explain("executionStats")` shows an `IXSCAN` then a `FETCH` stage, with `totalKeysExamined`, `totalDocsExamined` and `nReturned` side by side.' },
+    ],
+    learn: [
+      'The stages one SELECT passes through, from parser to page',
+      'How a composite index seeks rows and supplies ORDER BY',
+      'Why LIMIT stops early, and what the page bill looks like',
+    ],
+    takeaways: [
+      'A composite index on (equality column, range column) seeks the rows and returns them in ORDER BY order, so no Sort node is needed.',
+      'Each leaf entry carries a TID; the executor resolves it through the buffer pool, reads one heap page on a miss, then checks the predicate row by row.',
+      'LIMIT stops pulling rows as soon as it has enough, so the page bill is a few index and heap pages instead of a 125,000-page scan.',
+    ],
+    quiz: {
+      q: 'With `appointments(hospital_id, starts_at)` indexed, why does this query need no Sort node, and why does it not read every matching row?',
+      a: 'The index is ordered by hospital_id first and starts_at second, so entries for hospital 42 arrive already sorted by starts_at; the planner can drop the Sort. Limit pulls rows from the Index Scan and stops after the 10th, so the scan halts early. That is why the query reads about 3 index pages and roughly 8 heap pages instead of all ~125,000 pages.',
+    },
+    steps: [
+      {
+        title: 'The query arrives at the client',
+        short: 'Pipeline',
+        body: 'A client sends one SQL string over a connection. The server parses it into a syntax tree, rewrites it, and hands it to the planner; the planner prices access paths and picks one plan; the executor runs that plan by pulling rows from the access method. Each of the 8 stages does one job, and nothing reads a table until the executor asks.',
+        takeaway: 'Every query walks the same pipeline; the stage that costs real work is the last one, where bytes move from pages into memory.',
+        remember: 'Client → parser → planner → executor → access method → buffer pool → pages → result. Only the bottom stages touch data.',
+        views: [
+          view('sql', 'sqlbox', {
+            caption: 'One statement arrives: six lines, one result',
+            lines: SQL_LIFECYCLE,
+            active: [],
+          }),
+          view('pipes', 'pipeline', {
+            caption: 'The pipeline: the SQL string is being parsed; nothing has touched a page yet',
+            stages: [
+              { icon: 'client', label: 'Client', state: 'done' },
+              { icon: 'code', label: 'Parser', state: 'active' },
+              { icon: 'plan', label: 'Planner', state: 'idle' },
+              { icon: 'gear', label: 'Executor', state: 'idle' },
+              { icon: 'tree', label: 'Access method', state: 'idle' },
+              { icon: 'frame', label: 'Buffer pool', state: 'idle' },
+              { icon: 'page', label: 'Pages', state: 'idle' },
+              { icon: 'rows', label: 'Result', state: 'idle' },
+            ],
+            token: { at: 1, label: 'SQL' },
+          }),
+        ],
+      },
+      {
+        title: 'The planner picks one index scan',
+        short: 'Plan',
+        body: 'Statistics say `hospital_id = 42` matches about 2% of 10 million rows, and the date range cuts again. The planner compares a sequential scan — roughly 125,000 pages — with descending one index: about 3 index pages, then a handful of heap fetches. It chooses an **Index Scan** on `appointments(hospital_id, starts_at)`. There is no Sort node: the index already returns rows in `starts_at` order.',
+        takeaway: 'A composite index that matches the equality and range columns in order both seeks the rows and supplies the ORDER BY order, so no separate sort is needed.',
+        remember: 'Index Cond is evaluated against index entries; a separate Filter node would test rows only after they are fetched.',
+        views: [
+          view('sql', 'sqlbox', {
+            caption: 'The FROM and WHERE the planner is pricing',
+            lines: SQL_LIFECYCLE,
+            active: ['from', 'where'],
+          }),
+          view('plan', 'plantree', {
+            caption: 'The whole plan: one Limit on top of one Index Scan — no Sort node',
+            nodes: [
+              { op: 'Limit', on: '10 rows', est: '10', cost: '0.43..19.80' },
+              { p: 0, op: 'Index Scan', on: 'appointments', cond: "Index Cond: hospital_id = 42 AND starts_at >= '2026-12-28'", est: '40', cost: '0.43..19.60', tone: 'accent', highlight: true, note: 'no Sort needed' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: 'Descent: root, internal, then leaf',
+        short: 'Descent',
+        body: "The access method starts at the root page and compares the search key `(42, '2026-12-28')`. The first column, 42, follows the separator right. On the internal page, the date lands at the left edge of the matching leaf. Three pages are read — root, internal, leaf — and the leaf entry hands back a TID: page 7, slot 3.",
+        takeaway: 'A B-tree seek reads one page per level; three levels means three page reads, then the leaf entry points at a heap row by TID.',
+        remember: "Keys are drawn as hospital,day for Dec 2026: 42,28 means (42, '2026-12-28'). Compare column by column: hospital first, then the date.",
+        views: [
+          view('sql', 'sqlbox', {
+            caption: 'The WHERE clause the descent is answering',
+            lines: SQL_LIFECYCLE,
+            active: ['where'],
+          }),
+          view('tree', 'btree', {
+            caption: "Seek for (42, '2026-12-28'): root → internal → leaf = 3 pages; leaf entry (42,28) → TID (7, 3)",
+            tree: T_APPT_INDEX,
+            labels: APPT_INDEX_LABELS,
+            visited: ['r', 'n1', 'l2'],
+            dim: ['n2', 'l1', 'l3', 'l4'],
+            marks: [
+              { node: 'r', key: '42|2026-12-31', tone: 'accent' },
+              { node: 'n1', key: '42|2026-12-28', tone: 'accent' },
+              { node: 'l2', key: '42|2026-12-28', tone: 'good' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: 'TID → buffer pool → heap page',
+        short: 'Heap fetch',
+        body: 'The executor hands TID `(7, 3)` to the buffer pool and asks whether page 7 is in a frame. It is not — a **miss**. The pool reads page 7 from disk into a free frame, then the executor takes slot 3. One random page read brings every row on that page into memory, whether the query needs them or not.',
+        takeaway: 'A TID fetch is a buffer-pool lookup; on a miss, one disk read fills a frame with a whole page, not just the row you wanted.',
+        remember: 'A hit costs memory access; a miss costs a page read. The buffer pool makes repeat visits to the same page cheap.',
+        views: [
+          view('pipes', 'pipeline', {
+            caption: 'Resolving TID (7, 3): the buffer pool misses, so page 7 is read from disk into frame 2',
+            stages: [
+              { icon: 'key', label: 'TID 7:3', state: 'done' },
+              { icon: 'frame', label: 'Buffer pool', sub: 'page 7 · MISS', state: 'miss' },
+              { icon: 'disk', label: 'Disk read', sub: '8 KB page', state: 'active' },
+              { icon: 'frame', label: 'Frame 2', sub: 'now holds page 7', state: 'idle' },
+              { icon: 'page', label: 'Heap page 7', state: 'idle' },
+            ],
+            token: { at: 2, label: 'read' },
+          }),
+          view('page', 'heappage', {
+            caption: 'Heap page 7 after the read: six row slots, slot 3 is the row the leaf pointed at',
+            page: '7',
+            state: 'active',
+            pointer: { at: 2, label: 'TID (7, 3) → slot 3', tone: 'accent' },
+            slots: [
+              { tid: '7:1', state: 'dim', fields: 'id 1036 · hosp 43 · 12-27 14:05 · booked' },
+              { tid: '7:2', state: 'dim', fields: 'id 1039 · hosp 42 · 12-26 10:20 · booked' },
+              { tid: '7:3', state: 'active', fields: 'id 1042 · hosp 42 · 12-28 09:10 · booked', tag: 'TID 7:3' },
+              { tid: '7:4', state: 'dim', fields: 'id 1045 · hosp 42 · 12-28 09:40 · booked' },
+              { tid: '7:5', state: 'dim', fields: 'id 1048 · hosp 41 · 12-28 11:00 · booked' },
+              { tid: '7:6', state: 'dim', fields: 'id 1051 · hosp 42 · 12-29 08:15 · booked' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: 'Apply the filter, row by row',
+        short: 'Filter',
+        body: "The access method already discarded keys outside the range, yet the executor still tests the predicate on each fetched row: `hospital_id = 42` and `starts_at >= '2026-12-28'`. Page 7 holds rows from other hospitals and earlier dates, so some pass and some are dropped. This is CPU work over rows already in memory — the page read happened either way.",
+        takeaway: 'The access method narrows the candidates, but the executor checks the predicate on every fetched row; failing rows cost CPU, not extra I/O.',
+        remember: 'A row that fails the filter is dropped after it was read; pushdown is what prevents such rows from being fetched at all.',
+        views: [
+          view('gate', 'filtergate', {
+            caption: 'The gate on page 7: every slot is tested, three pass and continue toward LIMIT',
+            title: 'page 7 → executor filter',
+            preds: ['hospital_id = 42', "starts_at >= '2026-12-28'"],
+            rows: [
+              { k: '7:1 · id 1036 · hosp 43 · 12-27', tests: [{ ok: false, text: 'hosp=42' }, { ok: false, text: '≥ 12-28' }], verdict: 'drop' },
+              { k: '7:2 · id 1039 · hosp 42 · 12-26', tests: [{ ok: true, text: 'hosp=42' }, { ok: false, text: '≥ 12-28' }], verdict: 'drop' },
+              { k: '7:3 · id 1042 · hosp 42 · 12-28', tests: [{ ok: true, text: 'hosp=42' }, { ok: true, text: '≥ 12-28' }], verdict: 'pass' },
+              { k: '7:4 · id 1045 · hosp 42 · 12-28', tests: [{ ok: true, text: 'hosp=42' }, { ok: true, text: '≥ 12-28' }], verdict: 'pass' },
+              { k: '7:5 · id 1048 · hosp 41 · 12-28', tests: [{ ok: false, text: 'hosp=42' }, { ok: true, text: '≥ 12-28' }], verdict: 'drop' },
+              { k: '7:6 · id 1051 · hosp 42 · 12-29', tests: [{ ok: true, text: 'hosp=42' }, { ok: true, text: '≥ 12-28' }], verdict: 'pass' },
+            ],
+            counters: [
+              { label: 'examined', value: '6' },
+              { label: 'kept', value: '3', tone: 'good' },
+              { label: 'dropped', value: '3', tone: 'bad' },
+              { label: 'extra I/O', value: '0 pages' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: 'Rows climb; LIMIT stops early',
+        short: 'LIMIT',
+        body: 'Rows the filter keeps travel up through the Index Scan into Limit. The index returns entries already sorted by `starts_at`, so no sort step runs; the tenth returned row satisfies `LIMIT 10` and the executor stops asking for more. Behind it, the scan simply halts: the remaining matching entries are never fetched.',
+        takeaway: 'LIMIT stops pulling from its child as soon as enough rows arrive; with the ORDER BY supplied by the index, the query returns after 10 rows.',
+        remember: 'Without an index that matches the ORDER BY, the engine must sort every matching row before LIMIT can return the first one.',
+        views: [
+          view('plan', 'plantree', {
+            caption: 'Rows climb Index Scan → Limit; the index order means no Sort, and at row 10 Limit stops asking',
+            nodes: [
+              { op: 'Limit', on: '10 rows', est: '10', act: '10', cost: '0.43..19.80', tone: 'accent', highlight: true, note: 'stops at row 10' },
+              { p: 0, op: 'Index Scan', on: 'appointments', cond: "Index Cond: hospital_id = 42 AND starts_at >= '2026-12-28'", est: '40', act: '10 rows', cost: '0.43..19.60', tone: 'good', note: 'no Sort needed' },
+            ],
+          }),
+          view('rows', 'table', {
+            caption: 'The 10 rows returned: no Sort ran, and the scan stopped when row 10 arrived',
+            columns: [{ name: 'id', tone: 'accent' }, { name: 'starts_at' }],
+            rows: RESULT_ROWS,
+            rowStates: ['idle', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle', 'good'],
+            dense: true,
+          }),
+        ],
+      },
+      {
+        title: 'The bill: 11 pages vs 125,000',
+        short: 'The bill',
+        body: 'Count the pages. The index descent read 3; the 10 matching rows lived on about 8 heap pages because some rows share a page; total, roughly 11 page reads. A sequential scan of 10 million rows touches about 125,000 pages — thousands of times more. Drop the index, or wrap `starts_at` in a function, and that is the bill you pay.',
+        takeaway: 'Selectivity is a page-count argument: 11 page reads versus 125,000 is the whole reason the composite index exists for this query.',
+        remember: 'A non-sargable predicate, no index, or a type mismatch on the column: any of the three sends the planner back to a sequential scan.',
+        views: [
+          view('bars', 'statsbars', {
+            caption: 'Pages read by the index plan, and by a sequential scan of the same 10-million-row table',
+            scale: 'log',
+            bars: [
+              { label: 'index pages', value: 3, display: '3 pages', tone: 'accent', note: 'root, internal, leaf' },
+              { label: 'heap pages', value: 8, display: '≈ 8 pages', tone: 'accent', note: '10 rows, some share pages' },
+              { label: 'this query', value: 11, display: '≈ 11 pages', tone: 'good', note: '0.01% of the table' },
+              { label: 'seq scan', value: 125000, display: '≈ 125,000 pages', tone: 'bad', note: 'reads every page' },
+              { label: 'with DATE(starts_at)', value: 125000, display: '≈ 125,000 pages', tone: 'bad', note: 'function blocks the seek' },
+            ],
+            note: 'Log scale: each bar is log10 of its page count, so 11 and 125,000 can share one chart.',
+          }),
+        ],
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 10. filter-and-fetch
+  // =========================================================================
+  {
+    id: 'filter-and-fetch',
+    module: 'query',
+    title: 'How a Filter Actually Runs',
+    subtitle: 'A WHERE clause is a test run row by row. Where the test runs decides whether it saves page reads or only CPU.',
+    minutes: 7,
+    level: 'Working knowledge',
+    diagramLabel: 'Filter gates, pushdown at the B-tree leaf, TID page fetches and the rows-examined funnel',
+    engineNotes: [
+      { engine: 'PostgreSQL', note: '`Index Cond` is evaluated at the index and `Filter` after the heap fetch; `Index Only Scan` reports `Heap Fetches`, and `EXPLAIN (ANALYZE, BUFFERS)` shows rows removed by each filter.' },
+      { engine: 'MySQL · InnoDB', note: 'MySQL 5.6+ pushes parts of the `WHERE` into InnoDB with index condition pushdown; `EXPLAIN` marks it `Using index condition`, and `Handler_read_%` status counters expose rows read.' },
+      { engine: 'SQL Server', note: 'Pushdown shows as a `Seek Predicate` versus a residual `Predicate` on an `Index Seek`; a non-sargable expression becomes a scan plus a `Filter`, and `SET STATISTICS IO ON` counts pages.' },
+      { engine: 'MongoDB', note: 'A plan pairs `IXSCAN` with `FETCH`; `totalKeysExamined` counts index keys, `totalDocsExamined` counts documents fetched and `nReturned` counts matches — the same funnel in three numbers.' },
+    ],
+    learn: [
+      'Why a WHERE clause is a per-row test after the read',
+      'How index condition pushdown rejects keys at the leaf',
+      'What rows examined versus returned tells you about a plan',
+    ],
+    takeaways: [
+      'A filter runs once per row the scan produces; rows that fail are dropped only after being read and unpacked.',
+      'Sargable predicates on bare columns can be answered inside the index; functions around a column force a scan and a post-read Filter.',
+      'Fetching by TID costs one page read per distinct page, and a covering index can skip the heap entirely when the visibility map allows.',
+    ],
+    quiz: {
+      q: "A query filtering on `DATE(starts_at) = '2026-12-28'` examines 10 million rows and returns 3,800. It has an index on `starts_at`. What went wrong, and what are two fixes?",
+      a: "Wrapping starts_at in DATE() makes the predicate non-sargable: the index stores raw timestamps, so it cannot seek the date and the plan falls back to a scan plus Filter, examining 10 million rows. Fixes: compare the bare column against a range, starts_at >= '2026-12-28' AND starts_at < '2026-12-29', or add an expression index on DATE(starts_at) so the expression has its own sorted entries.",
+    },
+    steps: [
+      {
+        title: 'A filter is code, not a magic WHERE',
+        short: 'Filter code',
+        body: 'There is no special mechanism behind `WHERE`. A scan operator produces rows; the filter node calls a predicate function on each one: unpack the columns, compare, return true or false. True means the row continues up the plan; false means it is dropped. The predicate runs once per row the node sees — here 5 rows in, 2 kept, 3 dropped.',
+        takeaway: 'A filter is a per-row function call: everything the scan produces is tested, and rows that fail are discarded after the read, not before it.',
+        remember: 'Push the test closer to the data — into the index, into the storage engine — and failing rows never become fetched rows.',
+        views: [
+          view('sql', 'sqlbox', {
+            caption: 'The WHERE clause is the only thing being applied at this gate',
+            lines: [
+              { code: 'SELECT id, status', clause: 'select' },
+              { code: 'FROM appointments', clause: 'from' },
+              { code: "WHERE status = 'booked';", clause: 'where' },
+            ],
+            active: ['where'],
+          }),
+          view('gate', 'filtergate', {
+            caption: 'Every row the scan emits reaches the gate; the predicate returns true or false',
+            title: 'scan output → filter',
+            preds: ["status = 'booked'"],
+            rows: [
+              { k: 'row 1042 · status=booked', tests: [{ ok: true, text: 'booked' }], verdict: 'pass' },
+              { k: 'row 1043 · status=cancelled', tests: [{ ok: false, text: 'cancelled' }], verdict: 'drop' },
+              { k: 'row 1044 · status=pending', tests: [{ ok: false, text: 'pending' }], verdict: 'drop' },
+              { k: 'row 1045 · status=booked', tests: [{ ok: true, text: 'booked' }], verdict: 'pass' },
+              { k: 'row 1046 · status=no-show', tests: [{ ok: false, text: 'no-show' }], verdict: 'drop' },
+            ],
+            counters: [
+              { label: 'rows in', value: '5' },
+              { label: 'kept', value: '2', tone: 'good' },
+              { label: 'dropped', value: '3', tone: 'bad' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: 'Heap scan: read, unpack, test, keep',
+        short: 'Heap scan',
+        body: "A sequential scan reads page 12 and walks its 6 slots. For each slot the executor unpacks the row, evaluates `status = 'booked'`, and keeps or drops it: 6 examined, 2 kept. The other 4 rows still consumed a page read and CPU. Rows examined counts every row tested; rows returned counts only the 2 that survived — a ratio worth watching.",
+        takeaway: 'A heap filter pays for every row on the page: examined counts all 6 tests, returned counts only the 2 matches, and the gap is pure waste.',
+        remember: 'Rows examined is the honest cost metric for a filter; rows returned is what the client sees.',
+        views: [
+          view('page', 'heappage', {
+            page: '12',
+            state: 'active',
+            pointer: { at: 0, label: 'read → unpack → test', tone: 'accent' },
+            slots: [
+              { tid: '12:1', state: 'pass', fields: 'id 91 · status=booked', tag: 'PASS' },
+              { tid: '12:2', state: 'drop', fields: 'id 92 · status=cancelled', tag: 'DROP' },
+              { tid: '12:3', state: 'drop', fields: 'id 93 · status=no-show', tag: 'DROP' },
+              { tid: '12:4', state: 'pass', fields: 'id 94 · status=booked', tag: 'PASS' },
+              { tid: '12:5', state: 'drop', fields: 'id 95 · status=cancelled', tag: 'DROP' },
+              { tid: '12:6', state: 'drop', fields: 'id 96 · status=pending', tag: 'DROP' },
+            ],
+          }),
+          view('gate', 'filtergate', {
+            caption: 'Heap page 12: six rows tested at the filter — PASS rows climb, DROP rows are discarded',
+            title: 'heap page 12 → filter',
+            preds: ["status = 'booked'"],
+            rows: [
+              { k: '12:1 · id 91', tests: [{ ok: true, text: 'booked' }], verdict: 'pass' },
+              { k: '12:2 · id 92', tests: [{ ok: false, text: 'cancelled' }], verdict: 'drop' },
+              { k: '12:3 · id 93', tests: [{ ok: false, text: 'no-show' }], verdict: 'drop' },
+              { k: '12:4 · id 94', tests: [{ ok: true, text: 'booked' }], verdict: 'pass' },
+              { k: '12:5 · id 95', tests: [{ ok: false, text: 'cancelled' }], verdict: 'drop' },
+              { k: '12:6 · id 96', tests: [{ ok: false, text: 'pending' }], verdict: 'drop' },
+            ],
+            counters: [
+              { label: 'examined', value: '6' },
+              { label: 'kept', value: '2', tone: 'good' },
+              { label: 'dropped', value: '4', tone: 'bad' },
+              { label: 'returned', value: '2', tone: 'good' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: 'Index condition pushdown: reject keys before the heap',
+        short: 'Pushdown',
+        body: "A B-tree leaf holds index keys with TIDs, not full rows. For `starts_at >= '2026-12-28'`, entries such as `(42, 12-20)` fail inside the index: the access method drops them at the leaf and emits no TID, so no heap page is read. Only in-range entries like `(42, 12-28)` produce TIDs for the fetch. PostgreSQL prints this as `Index Cond`.",
+        takeaway: 'Testing the range against leaf keys is far cheaper than fetching heap pages: a rejected key costs a comparison, not an I/O.',
+        remember: 'The first column is usually checked as the tree is walked; extra columns of a composite index can be tested on the leaf entry before any fetch.',
+        views: [
+          view('gate', 'filtergate', {
+            caption: 'Leaf entries tested in the index: out-of-range keys stop at the leaf, only two TIDs go on to fetch rows',
+            title: 'B-tree leaf → heap fetch',
+            preds: ["starts_at >= '2026-12-28' (on leaf keys)"],
+            rows: [
+              { k: 'leaf key (42, 12-20) → TID 2:5', tests: [{ ok: false, text: '12-20 < 12-28' }], verdict: 'drop', out: 'no heap fetch' },
+              { k: 'leaf key (42, 12-23) → TID 3:1', tests: [{ ok: false, text: '12-23 < 12-28' }], verdict: 'drop', out: 'no heap fetch' },
+              { k: 'leaf key (42, 12-27) → TID 6:4', tests: [{ ok: false, text: '12-27 < 12-28' }], verdict: 'drop', out: 'no heap fetch' },
+              { k: 'leaf key (42, 12-28) → TID 7:3', tests: [{ ok: true, text: '12-28 ≥ 12-28' }], verdict: 'pass', out: 'fetch TID 7:3' },
+              { k: 'leaf key (42, 12-29) → TID 9:2', tests: [{ ok: true, text: '12-29 ≥ 12-28' }], verdict: 'pass', out: 'fetch TID 9:2' },
+            ],
+            counters: [
+              { label: 'leaf keys', value: '5' },
+              { label: 'rejected before fetch', value: '3', tone: 'good' },
+              { label: 'TIDs emitted', value: '2', tone: 'accent' },
+              { label: 'heap pages saved', value: '3', tone: 'good' },
+            ],
+          }),
+          view('note', 'annotation', {
+            notes: [
+              { text: 'Rejected at the leaf: a comparison, not a page read.', tone: 'good' },
+              { text: 'A TID is emitted only for keys that satisfy the index condition.', tone: 'info' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: "Why some predicates can't seek",
+        short: 'Sargable',
+        body: "An index stores raw column values in sorted order. A predicate can seek when it compares a bare column with a constant or a range: `starts_at >= '2026-12-28'`, `email LIKE 'ada%'`. Wrap the column in a function and the index has no entry for that expression: `DATE(starts_at) = '2026-12-28'` or `lower(email) = …` must be evaluated after reading, so the plan becomes a scan plus a Filter.",
+        takeaway: 'Keep the column bare on one side of the comparison; a function or type cast around the column forces the engine to read every row and test it afterwards.',
+        remember: 'An expression index on `lower(email)` or `date(starts_at)` gives the function its own sorted entries — a separate fix with its own write cost.',
+        views: [
+          view('sarg', 'sargable', {
+            caption: 'Two predicates on one column: the first can seek the index, the second must be tested after reading',
+            panels: [
+              {
+                tone: 'good', verdict: 'Seek', icon: 'tree',
+                title: 'Bare column → the index can seek',
+                examples: [
+                  { code: "starts_at >= '2026-12-28'", ok: true },
+                  { code: "email LIKE 'ada%'", ok: true },
+                ],
+                plan: [{ op: 'Index Scan', cond: 'Index Cond: starts_at >= …', tone: 'good' }],
+                note: 'range on the raw column value',
+              },
+              {
+                tone: 'bad', verdict: 'No seek', icon: 'filter',
+                title: 'Function on the column → read, then test',
+                examples: [
+                  { code: "DATE(starts_at) = '2026-12-28'", ok: false },
+                  { code: "lower(email) = 'ada@…'", ok: false },
+                ],
+                plan: [{ op: 'Seq Scan', cond: 'Filter: date(starts_at) = …', tone: 'bad' }],
+                note: 'the index has no entry for date(starts_at)',
+              },
+            ],
+            note: 'Same rows, same index: how the predicate is written decides whether the index can be searched.',
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'Sargable — Search ARGument-able: the index search can answer the predicate itself.', tone: 'info' }],
+          }),
+        ],
+      },
+      {
+        title: 'Fetching by TID: pages, not pointers',
+        short: 'TID fetches',
+        body: 'Three TIDs arrive from the index: `(7, 3)`, `(7, 4)` and `(14, 1)`. Two share page 7, so the buffer pool serves them from one frame: one page fetch. The third is on page 14, a second fetch. A TID is an address, not a cache line — scattered TIDs mean random page reads, the costliest thing the query does.',
+        takeaway: 'Fetching by TID costs one page read per distinct page, not per row: clustering matching rows onto shared pages is what keeps the random reads low.',
+        remember: 'A TID is (page, slot); the heap is unordered, so rows that sort next to each other in an index can sit on pages far apart.',
+        views: [
+          view('fetch', 'tidmap', {
+            caption: 'Three TIDs, two heap pages: the two TIDs on page 7 share one fetch, page 14 needs its own',
+            pages: [
+              { n: '7', slots: 8, slot: 3, state: 'active', fetch: '1st fetch', tids: [{ label: '7:3', state: 'active' }, { label: '7:4', state: 'good' }], note: 'two TIDs land on one page → 1 fetch' },
+              { n: '14', slots: 8, slot: 1, state: 'active', fetch: '2nd fetch', tids: [{ label: '14:1', state: 'active' }], note: 'third TID → another page, another fetch' },
+            ],
+            counters: [
+              { label: 'TIDs', value: '3' },
+              { label: 'distinct pages', value: '2', tone: 'accent' },
+              { label: 'page fetches', value: '2', tone: 'warn' },
+              { label: 'rows per fetch', value: '1–2' },
+            ],
+            note: 'Random heap access: two pages is fine here; ten thousand scattered TIDs is the expensive case.',
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'Random page reads cost far more than CPU tests; locality is why clustering helps.', tone: 'warn' }],
+          }),
+        ],
+      },
+      {
+        title: 'Index-only: skip the heap',
+        short: 'Index-only',
+        body: 'If the index already contains every column the query needs, the executor can answer from leaf entries alone. A covering index on `(hospital_id, starts_at, id)` is ordered, filtered and read in one descent: heap fetches drop to 0. The catch is visibility: the engine still checks the visibility map, and any page whose bit is not set forces a heap visit.',
+        takeaway: 'An index-only scan trades heap reads for a covering index: zero heap fetches when most pages are marked all-visible, and a small heap check when they are not.',
+        remember: 'VACUUM keeps the visibility information current; a freshly written table rarely gets index-only scans for free.',
+        views: [
+          view('sql', 'sqlbox', {
+            caption: 'Both selected columns live in the covering index',
+            lines: [
+              { code: 'SELECT id, starts_at', clause: 'select' },
+              { code: 'FROM appointments', clause: 'from' },
+              { code: 'WHERE hospital_id = 42', clause: 'where' },
+              { code: "  AND starts_at >= '2026-12-28'", clause: 'where' },
+            ],
+            active: ['select', 'where'],
+          }),
+          view('plan', 'plantree', {
+            caption: 'Index Only Scan: the answer comes from the index; the heap stays untouched while pages are all-visible',
+            nodes: [
+              { op: 'Limit', on: '10 rows', est: '10', act: '10' },
+              { p: 0, op: 'Index Only Scan', on: 'appointments', cond: "Index Cond: hospital_id = 42 AND starts_at >= '2026-12-28'", est: '40', act: '10', cost: '0.43..9.80', tone: 'accent', highlight: true, note: 'Heap Fetches: 0' },
+            ],
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'All-visible bit set → no heap visit. Bit clear → one heap fetch to check visibility.', tone: 'good' }],
+          }),
+        ],
+      },
+      {
+        title: 'Rows examined vs returned',
+        short: 'Examined',
+        body: 'Put the counters in a row: 10,000,000 table rows, about 40 leaf keys scanned, 30 heap rows examined, 18 passing the filter, 10 returned after LIMIT. Selectivity is 10 in 10 million. The planner estimated 40 matching rows; the filter kept 18, and LIMIT cut to 10. When estimated and actual diverge, the plan was built on a wrong picture.',
+        takeaway: 'Rows examined is where the work shows up: a wide gap between examined and returned points at a filter or a missing pushdown, not at the client.',
+        remember: 'Compare estimated and actual rows per node in EXPLAIN ANALYZE; selectivity is matching rows divided by rows examined.',
+        views: [
+          view('bars', 'statsbars', {
+            caption: 'The funnel for this query: 10 million rows in, 10 returned, with every stage in between',
+            scale: 'log',
+            bars: [
+              { label: 'table rows', value: 10000000, display: '10,000,000 rows', tone: 'neutral' },
+              { label: 'leaf keys scanned', value: 40, display: '40 keys', tone: 'accent' },
+              { label: 'heap rows examined', value: 30, display: '30 rows', tone: 'accent', note: '10 rejected at the leaf' },
+              { label: 'passed filter', value: 18, display: '18 rows', tone: 'warn', note: "status = 'booked'" },
+              { label: 'returned', value: 10, display: '10 rows', tone: 'good', note: 'LIMIT 10 stopped it' },
+            ],
+            note: 'Log scale. Selectivity here is 10 returned from 10,000,000 table rows — about 1 in a million.',
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'Estimated 40 rows, actual 18 through the filter — check that gap in EXPLAIN ANALYZE.', tone: 'warn' }],
+          }),
+        ],
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 11. join-strategy
+  // =========================================================================
+  {
+    id: 'join-strategy',
+    module: 'query',
+    title: 'How the Planner Picks a Join',
+    subtitle: 'The joins lesson showed the algorithms. This is the decision layer: estimates, pushed-down filters, memory limits and what happens when numbers lie.',
+    minutes: 8,
+    level: 'Working knowledge',
+    diagramLabel: 'How the planner prices nested loop, hash join and merge join, and where filters move',
+    engineNotes: [
+      { engine: 'PostgreSQL', note: 'The planner compares Nested Loop, Hash Join and Merge Join costs from `pg_stats`; `work_mem` caps hash and sort memory, and `EXPLAIN` shows `Batches` when a hash spills.' },
+      { engine: 'MySQL · InnoDB', note: 'Before 8.0.18 joins were nested-loop only; 8.0.18+ adds hash joins, and `EXPLAIN` shows the join type, estimated `rows` and `Using join buffer (hash join)`.' },
+      { engine: 'SQL Server', note: 'Nested Loops, Hash Match and Merge Join compete on estimated cost; the actual plan shows estimated versus actual rows per operator, and hash spills appear as tempdb worktables.' },
+      { engine: 'MongoDB', note: 'There is no join operator: `$lookup` performs a per-document lookup against the foreign collection, so an index on the foreign field is what keeps it fast.' },
+    ],
+    learn: [
+      'How estimates decide between nested loop, hash and merge join',
+      'Why filters are pushed into scans before the join runs',
+      'How to spot a bad estimate in EXPLAIN ANALYZE',
+    ],
+    takeaways: [
+      'The planner prices nested loop, hash join and merge join from estimated input sizes, indexes, sort order and memory — not from the real rows.',
+      'Filters pushed below the join shrink each input first; 1,000 doctors instead of 20,000 keeps the hash build side small.',
+      'When statistics are stale or columns correlated, estimates can be off by orders of magnitude and a nested loop becomes millions of probes; fix stats first.',
+    ],
+    quiz: {
+      q: 'The planner estimates 10 rows for a filter on `appointments.starts_at`, picks a Nested Loop, and EXPLAIN ANALYZE shows 2,000,000 actual rows on that scan and loops=2,000,000 on the inner index scan. What is your first fix, and which join would you expect after it?',
+      a: 'The 10-row estimate is wrong by 200,000×, almost certainly stale or misleading statistics — often a bulk load without ANALYZE, or correlated columns. Run ANALYZE first, then re-check estimated versus actual rows. Once the estimate reflects the real 2,000,000 rows, a Nested Loop with 2,000,000 probes looks expensive, and the planner should pick a Hash Join that reads each side once.',
+    },
+    steps: [
+      {
+        title: 'Three ways to match two tables',
+        short: 'Three ways',
+        body: 'Three join algorithms can match the same two tables. **Nested loop** takes each outer row and probes the inner side — cheap when the outer side is tiny or the inner side is indexed. **Hash join** builds a hash table on the smaller side, then probes it with the larger. **Merge join** walks 2 inputs already sorted on the join key. This lesson is about which of the 3 the planner picks.',
+        takeaway: 'All three are correct; the planner picks by estimated cost, which depends on input sizes, indexes, sort order and memory.',
+        remember: 'The earlier lesson Three Join Algorithms showed how each method works; here we ask how the planner chooses between them.',
+        views: [
+          view('ways', 'joinways', {
+            caption: 'Same two tables, three ways to match: nested loop, hash join and merge join',
+            ways: [
+              { icon: 'loop', name: 'Nested Loop', tagline: 'outer row × inner probe', cost: 'O(n · m)' },
+              { icon: 'hash', name: 'Hash Join', tagline: 'build small side → probe big side', cost: 'O(n + m)' },
+              { icon: 'merge', name: 'Merge Join', tagline: 'two sorted streams, two pointers', cost: 'O(n + m)' },
+            ],
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'It prices all three from statistics and keeps the cheapest — it runs none of them.', tone: 'info' }],
+          }),
+        ],
+      },
+      {
+        title: 'The planner estimates sizes first',
+        short: 'Estimates',
+        body: "Before choosing a method the planner sizes each input. Statistics say `starts_at >= '2026-12-28'` keeps about 2% of 10 million appointments — roughly 200,000 rows — and `hospital_id = 42` keeps about 1,000 of 20,000 doctors. Joined on `doctor_id`, about 5% of those appointments match, giving roughly 10,000 rows. Both filters run first; the 1,000-row doctors side is the smaller input.",
+        takeaway: 'Join choice starts with cardinality: estimate each filtered input first, then price the join; the smaller input is the one a hash join builds.',
+        remember: 'Estimates multiply selectivities: 2% of 10M is 200k; 1,000 of 20,000 is 5%; 5% of 200k is 10k joined rows.',
+        views: [
+          view('bars', 'statsbars', {
+            caption: 'Estimated row counts: two filters first, then the join — the 1,000-row doctors side is the build candidate',
+            scale: 'log',
+            bars: [
+              { label: 'appointments (all)', value: 10000000, display: '10,000,000 rows', tone: 'neutral' },
+              { label: 'appointments filtered', value: 200000, display: '≈ 200,000 rows', tone: 'accent', note: '2% · starts_at ≥ 12-28' },
+              { label: 'doctors (all)', value: 20000, display: '20,000 rows', tone: 'neutral' },
+              { label: 'doctors filtered', value: 1000, display: '≈ 1,000 rows', tone: 'good', note: '5% · hospital_id = 42' },
+              { label: 'join output', value: 10000, display: '≈ 10,000 rows', tone: 'accent', note: '5% of the appointments' },
+            ],
+            note: 'Log scale. Filter both inputs first: the build side is 1,000 rows, not 20,000.',
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'Join order and method follow these estimates; statistics matter more than any hint.', tone: 'info' }],
+          }),
+        ],
+      },
+      {
+        title: 'Tiny outer + indexed inner → nested loop',
+        short: 'Nested loop',
+        body: "One sensible shape is a small outer side and an index on the inner join key. With `appointments(doctor_id)` in place, the planner can take the 1,000 filtered doctors one at a time and, for each, seek the index for that doctor's appointments. Work is roughly outer rows × log(inner): 1,000 seeks instead of scanning 10 million rows. The inner index is what makes a nested loop viable.",
+        takeaway: 'A nested loop with an indexed inner side turns a scary 1,000 × 10M product into 1,000 index seeks; without that index the planner would almost never choose it.',
+        remember: 'The inner index must lead with the join key; otherwise each probe is a scan and the cost explodes.',
+        views: [
+          view('nlj', 'nlj', {
+            caption: 'Nested loop with an indexed inner: doctor d42 is the active outer row, its matches come from one index seek',
+            outer: { title: 'outer · doctors (1,000 rows)', rows: ['d42 · cardiology', 'd77 · cardiology', 'd91 · orthopaedics'], active: 0 },
+            probe: { label: 'Index Seek on appointments(doctor_id)', icon: 'tree' },
+            inner: { title: 'inner · appointments for d42', rows: ['12-28 09:10 · booked', '12-28 09:40 · booked', '12-29 08:15 · booked', '12-30 10:05 · booked'], note: 'index entries, then heap fetch' },
+            out: { title: 'matches', items: ['d42 × 1042', 'd42 × 1045', 'd42 × 1051'] },
+            counters: [
+              { label: 'outer rows', value: '1,000' },
+              { label: 'index seeks', value: '1,000', tone: 'accent' },
+              { label: 'cost ≈', value: '1,000 × log 10M' },
+              { label: 'inner scan', value: 'none', tone: 'good' },
+            ],
+            note: 'Row 1 of 1,000: each outer row performs one seek, then a short walk of its matches.',
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'Without the index, each of the 1,000 probes would scan all 10 million rows.', tone: 'warn' }],
+          }),
+        ],
+      },
+      {
+        title: 'Otherwise hash join: build the small side',
+        short: 'Hash join',
+        body: "When no useful inner index exists, or the outer side is not small, a hash join reads each side once. The 1,000 filtered doctors go in first: hash `doctor_id`, store the row in a bucket — the **build** side. Then the 200,000 filtered appointments stream past, each hashing its `doctor_id` and probing for matches. The build side is tiny, so it fits `work_mem`; if it did not, the hash table would spill in batches.",
+        takeaway: 'Hash join fails only on memory: while the build side fits in work_mem it reads each input once, and if it does not, batches spill to disk and skew makes it worse.',
+        remember: 'The planner builds on the estimated smaller side; a bad estimate can build on the big side and spill.',
+        views: [
+          view('flow', 'joinflow', {
+            caption: 'Hash join: 1,000 filtered doctors become buckets, 200,000 filtered appointments probe them once',
+            build: { title: 'build · doctors filtered', count: '1,000 rows', rows: ['d42 · cardiology', 'd77 · cardiology', 'd91 · ortho'] },
+            bucketsTitle: 'Hash table on doctor_id',
+            buckets: [
+              { k: 'd42', items: ['cardiology'], state: 'probe' },
+              { k: 'd77', items: ['cardiology'], state: 'idle' },
+              { k: 'd91', items: ['ortho'], state: 'idle' },
+              { k: 'd105', items: ['therapy'], state: 'dim' },
+            ],
+            probe: { title: 'probe · appointments filtered', count: '200,000 rows', rows: ['d42 · 12-28 09:10', 'd77 · 12-28 10:20', 'd42 · 12-28 11:05'], active: 0 },
+            out: { title: 'matches', items: ['d42 × 1042', 'd42 × 1045'] },
+            mem: { label: 'work_mem 4 MB', fill: 24, state: 'ok', note: '1,000 build rows ≈ 0.3 MB — fits' },
+            counters: [
+              { label: 'build rows', value: '1,000' },
+              { label: 'probe rows', value: '200,000' },
+              { label: 'rows read', value: '1,000 + 200,000', tone: 'accent' },
+              { label: 'spill', value: 'none', tone: 'good' },
+            ],
+            note: 'If the build side outgrows work_mem it is partitioned into batches (grace hash join); skewed keys spill longest.',
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'Build side 1,000 rows ≈ 0.3 MB, well inside a 4 MB work_mem.', tone: 'good' }],
+          }),
+        ],
+      },
+      {
+        title: 'Merge join when both sides arrive sorted',
+        short: 'Merge join',
+        body: "A merge join needs both inputs sorted on the join key: `doctors.id` and `appointments.doctor_id`. If an index already supplies that order, the join just walks 2 pointers forward, emitting matches when the keys are equal and advancing the smaller one — linear time and constant memory. If either side is unsorted, the planner must add a Sort first and pay for it.",
+        takeaway: 'Merge join is the cheapest large join when both inputs already arrive in join-key order; an unsorted input adds an explicit Sort and can price it out.',
+        remember: 'Index order is only usable if the index leads with the join key; otherwise the planner has to add a Sort node.',
+        views: [
+          view('merge', 'mergejoin', {
+            caption: 'Merge join over two sorted lanes: the left pointer waits on d77 while the right lane catches up',
+            left: { title: 'doctors · sorted by id', cells: ['d42', 'd77', 'd91', 'd105', 'd120'], active: 1 },
+            right: { title: 'appointments · sorted by doctor_id', cells: ['d42', 'd42', 'd42', 'd77', 'd91', 'd105'], active: 3 },
+            inputs: [
+              { label: 'left: doctors_pkey (sorted)', tone: 'good' },
+              { label: 'right: index on doctor_id, or a Sort', tone: 'warn' },
+            ],
+            compare: 'd77 = d77 → emit the matches, advance left',
+            out: { title: 'matches so far', items: ['d42 × 1042', 'd42 × 1045', 'd42 × 1051'] },
+            counters: [
+              { label: 'pointer steps', value: '5 + 6 = 11' },
+              { label: 'memory', value: 'constant', tone: 'good' },
+              { label: 'sort needed', value: 'only if unsorted', tone: 'warn' },
+              { label: 'join key', value: 'd.id = a.doctor_id' },
+            ],
+            note: 'Left pointer is on d77, right pointer reaches d77: emit matches, then advance. Both streams only move forward.',
+          }),
+          view('note', 'annotation', {
+            notes: [{ text: 'An index that leads with the join key can hand merge join its sorted input for free.', tone: 'good' }],
+          }),
+        ],
+      },
+      {
+        title: 'Filters move before the join — pushdown',
+        short: 'Pushdown',
+        body: "The planner pushes each filter into the scan that can evaluate it. `a.starts_at >= '2026-12-28'` runs inside the appointments scan; `d.hospital_id = 42` runs inside the doctors scan. The join then sees 200,000 and 1,000 rows instead of 10 million and 20,000 — the build side stays 1,000 rows. A filter that can run before the join always shrinks the hash table or sorted input, including a post-join `status = 'booked'`.",
+        takeaway: 'Filter early, join late: pushing WHERE conditions below the join shrinks both inputs, and the smaller build side is the difference between memory and a spill.',
+        remember: 'For an inner join, ON and WHERE conditions are interchangeable to the planner; for an outer join, a WHERE on the nullable side filters after the join.',
+        views: [
+          view('sql', 'sqlbox', {
+            head: 'the whole query',
+            lines: [
+              { code: 'SELECT d.name, COUNT(*) AS visits', clause: 'select' },
+              { code: 'FROM appointments a', clause: 'from' },
+              { code: 'JOIN doctors d ON d.id = a.doctor_id', clause: 'join' },
+              { code: "WHERE a.starts_at >= '2026-12-28'", clause: 'where' },
+              { code: '  AND d.hospital_id = 42', clause: 'where' },
+              { code: 'GROUP BY d.name;', clause: 'group' },
+            ],
+            active: ['where'],
+          }),
+          view('plan', 'plantree', {
+            caption: 'Both filters live in the scans: the Hash builds on 1,000 rows and the join sees 200,000',
+            nodes: [
+              { op: 'Hash Join', on: 'a ⋈ d', cond: 'Hash Cond: d.id = a.doctor_id', est: '10,000', cost: '12,400', tone: 'accent', highlight: true },
+              { p: 0, op: 'Hash', on: 'doctors', est: '1,000' },
+              { p: 1, op: 'Index Scan', on: 'doctors', cond: 'Index Cond: hospital_id = 42', est: '1,000', tone: 'good' },
+              { p: 0, op: 'Seq Scan', on: 'appointments', cond: "Filter: starts_at >= '2026-12-28'", est: '200,000', tone: 'good' },
+            ],
+          }),
+        ],
+      },
+      {
+        title: 'When estimates lie, nested loops hurt',
+        short: 'Bad stats',
+        body: "Suppose statistics say `starts_at >= '2026-12-28'` matches 10 rows, and the planner builds a nested loop it believes will do 10 probes. The real count is 2,000,000, so it performs 2,000,000 index seeks — minutes instead of a second. Stale statistics after a bulk load, or correlated columns multiplied as independent, cause this. Run ANALYZE, compare estimated with actual rows per node, and watch loops and hash batches.",
+        takeaway: 'The planner is only as good as its estimates: when actual rows are 100,000× the estimate, a nested loop that looked cheap becomes the whole cost of the query.',
+        remember: 'In EXPLAIN ANALYZE compare estimated rows with actual rows per loop; a large gap on the outer side of a Nested Loop is the classic bad-plan signature.',
+        views: [
+          view('plan', 'plantree', {
+            caption: 'A bad estimate in the wild: the planner expected 10 rows and the Nested Loop ran 2,000,000 inner probes',
+            nodes: [
+              { op: 'Nested Loop', est: '10', act: '10,000,000', loops: '1', cost: '412', tone: 'bad', highlight: true },
+              { p: 0, op: 'Seq Scan', on: 'appointments', cond: "Filter: starts_at >= '2026-12-28'", est: '10', act: '2,000,000', loops: '1', tone: 'bad' },
+              { p: 0, op: 'Index Scan', on: 'doctors', cond: 'Index Cond: id = a.doctor_id', est: '1', act: '5', loops: '2,000,000', tone: 'bad' },
+            ],
+          }),
+          view('note', 'annotation', {
+            notes: [
+              { text: 'Stale stats: a bulk load ran and ANALYZE has not caught up.', tone: 'warn' },
+              { text: 'Correlated columns multiplied as independent: extended statistics help.', tone: 'warn' },
+              { text: 'Read EXPLAIN ANALYZE: estimated vs actual rows, loops and join method.', tone: 'info' },
+              { text: 'Hash batches above 1 means the build side spilled to disk.', tone: 'bad' },
+            ],
+          }),
+        ],
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 12. mvcc
   // =========================================================================
   {
     id: 'mvcc',
@@ -2103,7 +2857,7 @@ export const LESSONS = [
   // MODULE 05 · BEYOND RELATIONAL
   // =========================================================================
 
-  // 10. document-stores
+  // 13. document-stores
   {
     id: 'document-stores',
     module: 'beyond',
@@ -2317,7 +3071,7 @@ export const LESSONS = [
     ],
   },
 
-  // 11. wide-column
+  // 14. wide-column
   {
     id: 'wide-column',
     module: 'beyond',
@@ -2519,7 +3273,7 @@ export const LESSONS = [
     ],
   },
 
-  // 12. lsm-vs-btree
+  // 15. lsm-vs-btree
   {
     id: 'lsm-vs-btree',
     module: 'beyond',
@@ -2715,7 +3469,7 @@ export const LESSONS = [
     ],
   },
 
-  // 13. columnar-vs-row
+  // 16. columnar-vs-row
   {
     id: 'columnar-vs-row',
     module: 'beyond',
@@ -2930,7 +3684,7 @@ export const LESSONS = [
     ],
   },
 
-  // 14. cache-engines
+  // 17. cache-engines
   {
     id: 'cache-engines',
     module: 'beyond',
@@ -3157,7 +3911,7 @@ export const LESSONS = [
     ],
   },
 
-  // 15. choosing-a-database
+  // 18. choosing-a-database
   {
     id: 'choosing-a-database',
     module: 'beyond',

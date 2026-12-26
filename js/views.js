@@ -6,6 +6,8 @@
 // tests/validate-data.mjs imports validateView() so bad data is caught before
 // it ever reaches a browser. An unknown kind renders nothing and logs an error.
 
+import { iconSvg, hasIcon } from './icons.js';
+
 // ---------------------------------------------------------------------------
 // helpers
 
@@ -26,7 +28,9 @@ export const BT = { CW: 28, CH: 22, PAD: 6, NODE_H: 34, GAP: 26, VGAP: 46, MT: 1
 
 /** Compute node boxes + edges for a tree state snapshot. Pure geometry. */
 export function layoutBTree(tree, opts = {}) {
-  const { CW, PAD, NODE_H, GAP, VGAP, MT, MB, MX } = BT;
+  const { PAD, NODE_H, GAP, VGAP, MT, MB, MX } = BT;
+  // Optional wider cells for composite keys (labels such as "(42,28)").
+  const CW = clamp(Number(opts.cw) || BT.CW, BT.CW, 72);
   const nodes = (tree && tree.nodes) || {};
   const rootId = tree && tree.rootId;
   const order = Math.max(1, Number(tree && tree.order) || 4);
@@ -120,11 +124,12 @@ export function layoutBTree(tree, opts = {}) {
   return { empty: false, order, width, height, positions, edges, leaves, chain, levels: maxLevel + 1 };
 }
 
-export function describeTree(tree) {
+export function describeTree(tree, labels) {
   if (!tree || !tree.rootId || !tree.nodes || !tree.nodes[tree.rootId]) return 'Empty B+ tree';
   const nodes = tree.nodes;
+  const show = (k) => (labels && typeof labels[k] === 'string' ? labels[k] : String(k));
   const leaves = Array.isArray(tree.leaves) && tree.leaves.length ? tree.leaves : Object.values(nodes).filter((n) => n.leaf).map((n) => n.id);
-  const leafText = leaves.map((id) => '[' + (nodes[id].keys || []).join(', ') + ']').join(' ');
+  const leafText = leaves.map((id) => '[' + (nodes[id].keys || []).map(show).join(', ') + ']').join(' ');
   const depth = tree.depth || 1;
   return `B+ tree with ${tree.size ?? 0} keys in ${depth} level${depth === 1 ? '' : 's'}. Leaves from left to right: ${leafText}.`;
 }
@@ -134,10 +139,20 @@ const fmtKey = (k) => {
   return s.length > 5 ? s.slice(0, 4) + '…' : s;
 };
 
+// Wider cells when a btree view supplies composite-key labels.
+function treeCw(labels) {
+  if (!labels || typeof labels !== 'object') return BT.CW;
+  const maxLen = Math.max(1, ...Object.values(labels).map((s) => String(s).length));
+  return clamp(Math.ceil(maxLen * 7.4 + 12), BT.CW, 72);
+}
+
 function renderBTree(v) {
-  const { CW, CH, PAD, NODE_H } = BT;
+  const { CH, PAD, NODE_H } = BT;
   const tree = v.tree;
-  const lay = layoutBTree(tree, { ghost: !!v.ghost });
+  const labels = v.labels && typeof v.labels === 'object' ? v.labels : null;
+  const CW = treeCw(labels);
+  const keyLabel = (k) => (labels && typeof labels[k] === 'string' ? labels[k] : fmtKey(k));
+  const lay = layoutBTree(tree, { ghost: !!v.ghost, cw: CW });
   if (lay.empty) {
     return `<div class="v-btree v-btree-empty" data-tree="empty"><svg viewBox="0 0 300 96" style="width:100%;max-width:300px;height:auto" role="img" aria-label="Empty B+ tree">
       <rect class="bt-ghost-card" x="46" y="20" width="208" height="56" rx="12"/>
@@ -191,7 +206,7 @@ function renderBTree(v) {
       const x = p.x + PAD + i * CW;
       const y = p.y + PAD;
       const t = cellTone.get(id + '\u0000' + k);
-      cells += `<g class="bt-cell${t ? ' tone-' + t : ''}" data-key="${esc(k)}"><rect x="${x}" y="${y}" width="${CW}" height="${CH}" rx="4"/><text x="${x + CW / 2}" y="${y + CH / 2 + 0.5}" text-anchor="middle" dominant-baseline="central">${esc(fmtKey(k))}</text></g>`;
+      cells += `<g class="bt-cell${t ? ' tone-' + t : ''}" data-key="${esc(k)}"><rect x="${x}" y="${y}" width="${CW}" height="${CH}" rx="4"/><text x="${x + CW / 2}" y="${y + CH / 2 + 0.5}" text-anchor="middle" dominant-baseline="central">${esc(keyLabel(k))}</text></g>`;
     });
     if (v.ghost && n.leaf) {
       for (let i = keys.length; i < order; i++) {
@@ -207,7 +222,7 @@ function renderBTree(v) {
   const wide = W > 470 ? ' is-wide' : '';
   return `<div class="v-btree${wide}" data-tree="tree" data-nodes="${Object.keys(nodes).length}" style="--bt-w:${W}px">
     <div class="v-btree-scroll">
-      <svg class="bt-svg" viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;height:auto" role="img" aria-label="${esc(describeTree(tree))}">
+      <svg class="bt-svg" viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;height:auto" role="img" aria-label="${esc(describeTree(tree, labels))}">
         <g class="bt-chains">${chain}</g>
         <g class="bt-edges">${edges}</g>
         <g class="bt-nodes">${parts.join('')}</g>
@@ -292,7 +307,7 @@ function renderTable(v) {
   const ptr = v.rowPointer && isInt(v.rowPointer.at)
     ? `<div class="tb-pointer tone-${tone(v.rowPointer.tone || 'accent')}"><span aria-hidden="true">▲</span> row ${esc(v.rowPointer.at + 1)}: ${esc(v.rowPointer.label || '')}</div>`
     : '';
-  return `<div class="v-table" style="--tcols:${Math.max(1, cols.length)}"><div class="tb-row tb-headrow">${head}</div>${body}${ptr}</div>`;
+  return `<div class="v-table${v.dense ? ' is-dense' : ''}" style="--tcols:${Math.max(1, cols.length)}"><div class="tb-row tb-headrow">${head}</div>${body}${ptr}</div>`;
 }
 
 function renderChips(v) {
@@ -539,6 +554,236 @@ function renderDecision(v) {
 }
 
 // ---------------------------------------------------------------------------
+// Module 04 ("Inside a Query") view kinds: sqlbox, pipeline, plantree,
+// filtergate, heappage, tidmap, sargable, statsbars, joinways, nlj, joinflow,
+// mergejoin. All string-rendered, icon-based diagrams with staggered state
+// animation (CSS drives the motion; reduced motion turns it off).
+
+const ico = (name, size = 14) => iconSvg(hasIcon(name) ? name : 'gear', { size });
+const chipRow = (chips) => (chips && chips.length
+  ? `<div class="v-chips">${chips.map((c) => `<span class="cost-chip tone-${tone(c.tone || 'neutral')}"><span class="chip-k">${esc(c.label)}</span><span class="chip-v">${esc(c.value)}</span></span>`).join('')}</div>`
+  : '');
+
+const SQL_KEYWORDS = new Set(['SELECT', 'FROM', 'WHERE', 'AND', 'OR', 'NOT', 'ORDER', 'BY', 'LIMIT', 'JOIN', 'ON', 'GROUP', 'AS', 'COUNT', 'INNER', 'LEFT', 'RIGHT', 'OUTER', 'ASC', 'DESC', 'IS', 'NULL', 'LIKE', 'IN', 'BETWEEN']);
+
+function sqlTokens(code) {
+  const re = /('(?:[^']|'')*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([(),;.*=<>!+\-/]+)|([\s\S])/g;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(code))) {
+    if (m.index > last) out += esc(code.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (m[1]) out += `<span class="sql-s">${esc(m[1])}</span>`;
+    else if (m[2]) out += `<span class="sql-n">${esc(m[2])}</span>`;
+    else if (m[3]) {
+      const word = m[3];
+      if (SQL_KEYWORDS.has(word.toUpperCase())) out += `<span class="sql-k">${esc(word)}</span>`;
+      else if (code[re.lastIndex] === '(') out += `<span class="sql-fn">${esc(word)}</span>`;
+      else out += esc(word);
+    } else if (m[4]) out += esc(m[4]);
+    else if (m[5]) out += `<span class="sql-p">${esc(m[5])}</span>`;
+    else out += esc(m[6] || '');
+  }
+  if (last < code.length) out += esc(code.slice(last));
+  return out;
+}
+
+function renderSqlbox(v) {
+  const active = new Set(Array.isArray(v.active) ? v.active : []);
+  const lines = (v.lines || []).map((ln, i) => {
+    const on = !!(ln.clause && active.has(ln.clause));
+    return `<div class="sql-line${on ? ' is-active' : ''}" style="--i:${i}"><span class="sql-ln" aria-hidden="true">${i + 1}</span><span class="sql-code">${sqlTokens(ln.code)}</span></div>`;
+  }).join('');
+  return `<div class="v-sqlbox"><div class="sql-card"><div class="sql-head"><span class="sql-head-ic">${ico('code', 13)}</span><span class="sql-head-t">SQL</span><span class="sql-head-sub">${esc(v.head || 'one statement')}</span></div><div class="sql-lines">${lines}</div></div>${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+const PIPELINE_STATES = ['idle', 'active', 'done', 'skip', 'miss', 'hit'];
+
+function renderPipeline(v) {
+  const stages = v.stages || [];
+  const token = v.token && isInt(v.token.at) ? v.token : null;
+  const inner = stages.map((s, i) => {
+    const state = PIPELINE_STATES.includes(s.state) ? s.state : 'idle';
+    const tokTone = state === 'miss' ? 'bad' : state === 'hit' ? 'good' : state === 'skip' ? 'neutral' : 'accent';
+    const tok = token && token.at === i ? `<span class="pipe-token tone-${tokTone}">${ico('bolt', 10)} ${esc(token.label || 'token')}</span>` : '';
+    return `${i > 0 ? '<span class="pipe-link" aria-hidden="true"><i></i></span>' : ''}<div class="pipe-stage s-${state}" style="--i:${i}"><span class="pipe-ico">${ico(s.icon, 17)}</span><span class="pipe-label">${esc(s.label)}</span>${s.sub ? `<span class="pipe-sub">${esc(s.sub)}</span>` : ''}${tok}</div>`;
+  }).join('');
+  return `<div class="v-pipeline"><div class="pipe-track">${inner}</div>${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+const PT_ICONS = [
+  [/limit/i, 'stop'], [/index only|index scan|index seek|index/i, 'tree'], [/seq scan|scan/i, 'table'],
+  [/hash join|hash/i, 'hash'], [/nested loop|loop/i, 'loop'], [/merge/i, 'merge'], [/sort/i, 'sort'], [/aggregate|group/i, 'gear'],
+];
+
+function ptIcon(n) {
+  if (n.icon && hasIcon(n.icon)) return n.icon;
+  for (const [re, name] of PT_ICONS) if (re.test(n.op || '')) return name;
+  return 'plan';
+}
+
+function renderPlantree(v) {
+  const nodes = v.nodes || [];
+  const depths = [];
+  nodes.forEach((n, i) => { depths[i] = i === 0 ? 0 : (isInt(n.p) && n.p >= 0 && n.p < i ? depths[n.p] + 1 : 0); });
+  const lastChild = new Map();
+  nodes.forEach((n, i) => { if (i > 0 && isInt(n.p) && n.p < i) lastChild.set(n.p, i); });
+  const cardLeft = (d) => 8 + d * 26;
+  const rows = nodes.map((n, i) => {
+    const d = depths[i];
+    const t = tone(n.tone || (n.highlight ? 'accent' : 'neutral'));
+    const rails = [];
+    lastChild.forEach((last, j) => {
+      if (i > j && i <= last) {
+        const x = cardLeft(depths[j]);
+        rails.push(`<i class="pt-rail" style="left:${x}px;top:0;height:${i === last ? '50%' : '100%'};animation-delay:calc(var(--i) * 55ms)"></i>`);
+      }
+    });
+    if (lastChild.has(i)) {
+      rails.push(`<i class="pt-rail" style="left:${cardLeft(d)}px;top:50%;height:50%;animation-delay:calc(var(--i) * 55ms + 120ms)"></i>`);
+    }
+    const elbow = i > 0 ? `<i class="pt-elbow" style="left:${cardLeft(Math.max(0, d - 1))}px;top:50%;width:${d > 0 ? 26 : 0}px;animation-delay:calc(var(--i) * 55ms)"></i>` : '';
+    const metrics = [];
+    if (n.est !== undefined && n.est !== null && n.est !== '') metrics.push(`<span class="pt-m"><em>rows≈</em>${esc(n.est)}</span>`);
+    if (n.act !== undefined && n.act !== null && n.act !== '') metrics.push(`<span class="pt-m${t === 'bad' ? ' is-bad' : t === 'good' ? ' is-good' : ''}"><em>actual</em>${esc(n.act)}</span>`);
+    if (n.loops !== undefined && n.loops !== null && n.loops !== '') metrics.push(`<span class="pt-m"><em>loops</em>${esc(n.loops)}</span>`);
+    if (n.cost !== undefined && n.cost !== null && n.cost !== '') metrics.push(`<span class="pt-m"><em>cost</em>${esc(n.cost)}</span>`);
+    if (n.batches !== undefined && n.batches !== null && n.batches !== '') metrics.push(`<span class="pt-m is-warn"><em>batches</em>${esc(n.batches)}</span>`);
+    return `<div class="pt-row" style="--i:${i}">${rails.join('')}${elbow}<div class="pt-card tone-${t}${n.highlight ? ' is-hi' : ''}" style="margin-left:${cardLeft(d)}px"><div class="pt-head"><span class="pt-ico">${ico(ptIcon(n), 15)}</span><span class="pt-op">${esc(n.op)}</span>${n.on ? `<span class="pt-on">on ${esc(n.on)}</span>` : ''}${n.note ? `<span class="pt-badge">${esc(n.note)}</span>` : ''}</div>${n.cond ? `<div class="pt-cond">${esc(n.cond)}</div>` : ''}${metrics.length ? `<div class="pt-metrics">${metrics.join('')}</div>` : ''}</div></div>`;
+  }).join('');
+  return `<div class="v-plantree">${rows}${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+const FG_VERDICTS = ['pass', 'drop'];
+
+function renderFiltergate(v) {
+  const rows = (v.rows || []).map((r, i) => {
+    const verdict = r.verdict === 'drop' ? 'drop' : 'pass';
+    const tests = (r.tests || []).map((t) => `<span class="fg-test ${t.ok ? 'ok' : 'no'}">${ico(t.ok ? 'check' : 'cross', 11)}<span>${esc(t.text)}</span></span>`).join('');
+    return `<div class="fg-row s-${verdict}" style="--i:${i}"><span class="fg-in">${ico('rows', 12)}<span>${esc(r.k)}</span></span><span class="fg-arr" aria-hidden="true">→</span><span class="fg-tests">${tests}</span><span class="fg-arr" aria-hidden="true">→</span><span class="fg-res"><span class="fg-verdict">${ico(verdict === 'pass' ? 'check' : 'cross', 12)}${verdict === 'pass' ? 'PASS' : 'DROP'}</span>${r.out ? `<span class="fg-out">${esc(r.out)}</span>` : ''}</span></div>`;
+  }).join('');
+  const preds = (v.preds || []).map((p) => `<span class="fg-pred">${ico('filter', 11)}<span>${esc(p)}</span></span>`).join('');
+  return `<div class="v-filtergate"><div class="fg-head"><span class="fg-head-ic">${ico('gate', 15)}</span><span class="fg-title">${esc(v.title || 'Predicate gate')}</span>${preds ? `<span class="fg-preds">${preds}</span>` : ''}</div><div class="fg-rows">${rows}</div>${chipRow(v.counters)}${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+const HP_STATES = ['idle', 'active', 'pass', 'drop', 'dim', 'hit', 'miss'];
+
+function renderHeappage(v) {
+  const slots = v.slots || [];
+  const ptr = v.pointer && isInt(v.pointer.at) ? v.pointer : null;
+  const st = HP_STATES.includes(v.state) ? v.state : 'idle';
+  const rows = slots.map((s, i) => {
+    const state = HP_STATES.includes(s.state) ? s.state : 'idle';
+    const pointer = ptr && ptr.at === i ? `<div class="hp-ptr tone-${tone(ptr.tone || 'accent')}"><span aria-hidden="true">▲</span> ${esc(ptr.label || '')}</div>` : '';
+    return `<div class="hp-slot s-${state}" style="--i:${i}"><span class="hp-num" aria-hidden="true">${i + 1}</span>${s.tid ? `<span class="hp-tid">${esc(s.tid)}</span>` : ''}<span class="hp-fields">${esc(s.fields)}</span>${s.tag ? `<span class="hp-tag">${esc(s.tag)}</span>` : ''}</div>${pointer}`;
+  }).join('');
+  return `<div class="v-heappage"><div class="hp-card s-${st}"><div class="hp-head"><span class="hp-ico">${ico('page', 15)}</span><span class="hp-title">heap page ${esc(v.page)}</span><span class="hp-meta">8 KB · ${slots.length} slots</span></div><div class="hp-slots">${rows}</div></div>${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+const TID_STATES = ['active', 'good', 'idle', 'dim'];
+
+function renderTidmap(v) {
+  const lookup = v.lookup && typeof v.lookup === 'object' ? v.lookup : null;
+  let lookupHtml = '';
+  if (lookup) {
+    const miss = lookup.state === 'miss';
+    const t = miss ? 'bad' : 'good';
+    lookupHtml = `<div class="tm-lookup"><span class="tm-step tm-tid">${ico('key', 12)} TID ${esc(lookup.tid)}</span><span class="tm-alink" aria-hidden="true">→</span><span class="tm-step tone-${t}">${ico('frame', 12)} page ${esc(lookup.page)} · ${miss ? 'MISS' : 'HIT'}</span><span class="tm-alink" aria-hidden="true">→</span><span class="tm-step">${ico('disk', 12)} ${esc(lookup.disk)}</span><span class="tm-alink" aria-hidden="true">→</span><span class="tm-step tone-good">${ico('frame', 12)} ${esc(lookup.frame)} holds page ${esc(lookup.page)}</span></div>`;
+  }
+  const pages = (v.pages || []).map((p, pi) => {
+    const slots = clamp(isInt(p.slots) ? p.slots : 8, 4, 16);
+    const slot = isInt(p.slot) ? clamp(p.slot, 1, slots) : -1;
+    const tids = (p.tids || []).map((t) => `<span class="tm-tid-chip s-${TID_STATES.includes(t.state) ? t.state : 'idle'}">${ico('key', 11)} ${esc(t.label)}</span>`).join('');
+    const arrows = (p.tids || []).map(() => '<span class="tm-arrow" aria-hidden="true"><i></i></span>').join('');
+    const cells = Array.from({ length: slots }, (_, k) => `<i${k + 1 === slot ? ' class="is-on"' : ''}></i>`).join('');
+    return `<div class="tm-group" style="--i:${pi}"><div class="tm-tids">${tids}</div><div class="tm-arrows">${arrows}</div><div class="tm-page"><div class="tm-page-head"><span>${ico('page', 13)} page ${esc(p.n)}</span>${p.fetch ? `<span class="tm-fetch">${esc(p.fetch)}</span>` : ''}</div><div class="tm-slots">${cells}</div>${p.note ? `<div class="tm-pnote">${esc(p.note)}</div>` : ''}</div></div>`;
+  }).join('');
+  return `<div class="v-tidmap">${lookupHtml}<div class="tm-pages">${pages}</div>${chipRow(v.counters)}${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+function renderSargable(v) {
+  const panels = (v.panels || []).map((p, i) => {
+    const t = p.tone === 'bad' ? 'bad' : 'good';
+    const flow = t === 'good'
+      ? `<span class="sg-step">${ico('tree', 13)} index</span><span class="sg-arr" aria-hidden="true">→</span><span class="sg-step is-dark">${ico('bolt', 13)} seek</span><span class="sg-arr" aria-hidden="true">→</span><span class="sg-step">${ico('rows', 13)} a few rows</span>`
+      : `<span class="sg-step">${ico('table', 13)} read all rows</span><span class="sg-arr" aria-hidden="true">→</span><span class="sg-step is-dark">${ico('filter', 13)} test each</span><span class="sg-arr" aria-hidden="true">→</span><span class="sg-step">${ico('rows', 13)} a few rows</span>`;
+    const examples = (p.examples || []).map((e) => `<div class="sg-ex ${e.ok ? 'is-ok' : 'is-no'}"><span class="sg-ex-ic">${ico(e.ok ? 'check' : 'cross', 12)}</span><code>${esc(e.code)}</code></div>`).join('');
+    const plan = (p.plan || []).map((n) => `<span class="sg-node tone-${tone(n.tone || t)}"><b>${esc(n.op)}</b>${n.cond ? `<em>${esc(n.cond)}</em>` : ''}</span>`).join('');
+    return `<div class="sg-panel tone-${t}" style="--i:${i}"><div class="sg-head"><span class="sg-ico">${ico(p.icon, 16)}</span><span class="sg-verdict">${ico(t === 'good' ? 'check' : 'cross', 12)} ${esc(p.verdict)}</span></div><div class="sg-title">${esc(p.title)}</div><div class="sg-flow">${flow}</div><div class="sg-examples">${examples}</div><div class="sg-plan">${plan}</div>${p.note ? `<div class="sg-note">${esc(p.note)}</div>` : ''}</div>`;
+  }).join('');
+  return `<div class="v-sargable"><div class="sg-panels">${panels}</div>${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+function renderStatsbars(v) {
+  const bars = v.bars || [];
+  const max = Math.max(1, ...bars.map((b) => Number(b.value) || 0));
+  const log = v.scale !== 'linear';
+  const widthOf = (val) => {
+    if (!(val > 0)) return 2;
+    const w = log ? (Math.log10(val + 1) / Math.log10(max + 1)) * 100 : (val / max) * 100;
+    return clamp(w, 3, 100);
+  };
+  const rows = bars.map((b, i) => `<div class="sb-row tone-${tone(b.tone || 'neutral')}" style="--i:${i};--w:${widthOf(Number(b.value) || 0).toFixed(1)}%"><span class="sb-label">${esc(b.label)}</span><span class="sb-track"><i class="sb-fill"></i></span><span class="sb-side"><b class="sb-val">${esc(b.display ?? b.value)}</b>${b.note ? `<em class="sb-note">${esc(b.note)}</em>` : ''}</span></div>`).join('');
+  return `<div class="v-statsbars" data-scale="${log ? 'log' : 'linear'}">${rows}${v.note ? `<p class="sb-foot">${ico('stats', 12)} ${esc(v.note)}</p>` : ''}</div>`;
+}
+
+const JOINWAY_STATES = ['idle', 'active'];
+
+function renderJoinways(v) {
+  const mini = (icon) => {
+    if (icon === 'hash') return `<span class="jw-buckets">${[3, 2, 4, 1].map((h) => `<i style="--h:${h}"></i>`).join('')}</span>`;
+    if (icon === 'merge') return `<span class="jw-lanes"><span class="jw-lane">${[0, 1, 2, 3].map((k) => `<i class="${k === 1 ? 'is-on' : ''}"></i>`).join('')}</span><span class="jw-lane">${[0, 1, 2, 3].map((k) => `<i class="${k === 1 ? 'is-on' : ''}"></i>`).join('')}</span></span>`;
+    return `<span class="jw-dots">${Array.from({ length: 16 }, (_, k) => `<i class="${k === 5 ? 'is-on' : ''}"></i>`).join('')}</span>`;
+  };
+  const ways = (v.ways || []).map((w) => {
+    const ic = hasIcon(w.icon) ? w.icon : 'loop';
+    const active = w.state === 'active';
+    return `<div class="jw-card tone-${tone(w.tone || (active ? 'accent' : 'neutral'))}${active ? ' is-active' : ''}"><div class="jw-head"><span class="jw-ico">${ico(ic, 17)}</span><span class="jw-name">${esc(w.name)}</span></div><div class="jw-mini" aria-hidden="true">${mini(ic)}</div><div class="jw-tag">${esc(w.tagline)}</div><span class="jw-cost">${esc(w.cost)}</span></div>`;
+  }).join('');
+  return `<div class="v-joinways"><div class="jw-grid">${ways}</div>${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+function renderNlj(v) {
+  const outer = v.outer || {};
+  const inner = v.inner || {};
+  const out = v.out || {};
+  const probe = v.probe || {};
+  const outerRows = (outer.rows || []).map((r, i) => `<div class="nlj-row${i === outer.active ? ' is-active' : ''}">${ico('key', 11)}<span>${esc(r)}</span></div>`).join('');
+  const innerRows = (inner.rows || []).map((r) => `<div class="nlj-row is-match">${ico('check', 11)}<span>${esc(r)}</span></div>`).join('');
+  const outItems = (out.items || []).map((x) => `<div class="nlj-out">${esc(x)}</div>`).join('');
+  return `<div class="v-nlj"><div class="nlj-track"><div class="nlj-side is-outer"><div class="nlj-title">${ico('loop', 13)} ${esc(outer.title || 'outer')}</div>${outerRows}</div><div class="nlj-link"><span class="nlj-line" aria-hidden="true"><i></i></span><span class="nlj-probe">${ico(probe.icon && hasIcon(probe.icon) ? probe.icon : 'tree', 12)} ${esc(probe.label || 'probe')}</span></div><div class="nlj-side is-inner"><div class="nlj-title">${ico('table', 13)} ${esc(inner.title || 'inner')}</div>${innerRows}${inner.note ? `<div class="nlj-snote">${esc(inner.note)}</div>` : ''}</div><div class="nlj-link is-plain" aria-hidden="true"><span class="nlj-line"><i></i></span></div><div class="nlj-side is-out"><div class="nlj-title">${ico('rows', 13)} ${esc(out.title || 'matches')}</div>${outItems}</div></div>${chipRow(v.counters)}${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+const BUCKET_STATES = ['idle', 'probe', 'done', 'active', 'dim'];
+
+function renderJoinflow(v) {
+  const build = v.build || {};
+  const probe = v.probe || {};
+  const out = v.out || {};
+  const mem = v.mem && typeof v.mem === 'object' ? v.mem : null;
+  const rows = (list, active) => (list || []).map((r, i) => `<div class="jf-row${i === active ? ' is-active' : ''}">${esc(r)}</div>`).join('');
+  const buckets = (v.buckets || []).map((b) => `<div class="jf-bucket s-${BUCKET_STATES.includes(b.state) ? b.state : 'idle'}"><span class="jf-bk">${esc(b.k)}</span><span class="jf-bk-items">${(b.items || []).length ? b.items.map((x) => `<i>${esc(x)}</i>`).join('') : '<em>—</em>'}</span></div>`).join('');
+  const fill = clamp(Number(mem && mem.fill) || 0, 0, 100);
+  const memHtml = mem ? `<div class="jf-mem is-${mem.state === 'spill' ? 'spill' : 'ok'}"><span class="jf-mem-k">${ico('mem', 12)} ${esc(mem.label || 'work_mem')}</span><span class="jf-mem-track"><i style="width:${fill}%"></i></span><span class="jf-mem-v">${fill}%</span>${mem.note ? `<em class="jf-mem-note">${esc(mem.note)}</em>` : ''}</div>` : '';
+  return `<div class="v-joinflow"><div class="jf-grid"><div class="jf-card"><div class="jf-title">${ico('table', 13)} ${esc(build.title || 'build')}${build.count ? ` <span class="jf-count">${esc(build.count)}</span>` : ''}</div>${rows(build.rows)}<div class="jf-tag">${ico('hash', 12)} hash the join key → buckets</div></div><div class="jf-link" aria-hidden="true"><span class="jf-rail"><i></i></span><span class="jf-link-lb">build</span></div><div class="jf-buckets-card"><div class="jf-title">${ico('bucket', 13)} ${esc(v.bucketsTitle || 'Hash table on doctor_id')}</div><div class="jf-bucket-grid">${buckets}</div></div></div><div class="jf-grid"><div class="jf-card"><div class="jf-title">${ico('rows', 13)} ${esc(probe.title || 'probe')}${probe.count ? ` <span class="jf-count">${esc(probe.count)}</span>` : ''}</div>${rows(probe.rows, probe.active)}<div class="jf-tag">${ico('bolt', 12)} probe once per row</div></div><div class="jf-link" aria-hidden="true"><span class="jf-rail"><i></i></span><span class="jf-link-lb">probe</span></div><div class="jf-out-card"><div class="jf-title">${ico('check', 13)} ${esc(out.title || 'matches')}</div><div class="jf-out-items">${(out.items || []).map((x) => `<span class="jf-out-item">${esc(x)}</span>`).join('') || '<span class="jf-out-item is-empty">—</span>'}</div>${memHtml}</div></div>${chipRow(v.counters)}${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+function renderMergejoin(v) {
+  const lane = (side, idx) => {
+    const s = side || {};
+    const cells = s.cells || [];
+    const n = Math.max(1, cells.length);
+    const at = isInt(s.active) ? clamp(s.active, 0, n - 1) : 0;
+    const cellHtml = cells.map((c, i) => `<span class="mj-cell${i === at ? ' is-active' : ''}${i < at ? ' is-done' : ''}">${esc(c)}</span>`).join('');
+    const inp = v.inputs && v.inputs[idx] ? `<span class="mj-inp tone-${tone(v.inputs[idx].tone || 'neutral')}">${esc(v.inputs[idx].label)}</span>` : '';
+    return `<div class="mj-lane" style="--n:${n}"><div class="mj-head"><span class="mj-title">${ico(idx === 0 ? 'table' : 'rows', 13)} ${esc(s.title || 'stream')}</span>${inp}</div><div class="mj-cells">${cellHtml}</div><div class="mj-ptrs"><span class="mj-ptr" style="grid-column:${at + 1}"><span aria-hidden="true">▼</span> pointer</span></div></div>`;
+  };
+  const out = v.out || {};
+  return `<div class="v-mergejoin">${lane(v.left, 0)}${lane(v.right, 1)}${v.compare ? `<div class="mj-compare">${ico('bolt', 12)} ${esc(v.compare)}</div>` : ''}<div class="mj-out"><span class="mj-title">${ico('check', 13)} ${esc(out.title || 'matches')}</span><span class="mj-out-items">${(out.items || []).map((x) => `<span class="jf-out-item">${esc(x)}</span>`).join('') || '<span class="jf-out-item is-empty">—</span>'}</span></div>${chipRow(v.counters)}${v.note ? `<p class="vw-foot">${esc(v.note)}</p>` : ''}</div>`;
+}
+
+// ---------------------------------------------------------------------------
 // registry
 
 const registry = new Map();
@@ -563,6 +808,19 @@ register('lsmtree', { render: renderLsm, validate: validateLsm });
 register('columnstore', { render: renderColumnstore, validate: validateColumnstore });
 register('kv', { render: renderKv, validate: validateKv });
 register('decision', { render: renderDecision, framed: false, validate: validateDecision });
+// Module 04: Inside a Query
+register('sqlbox', { render: renderSqlbox, validate: validateSqlbox });
+register('pipeline', { render: renderPipeline, validate: validatePipeline });
+register('plantree', { render: renderPlantree, validate: validatePlantree });
+register('filtergate', { render: renderFiltergate, validate: validateFiltergate });
+register('heappage', { render: renderHeappage, validate: validateHeappage });
+register('tidmap', { render: renderTidmap, validate: validateTidmap });
+register('sargable', { render: renderSargable, validate: validateSargable });
+register('statsbars', { render: renderStatsbars, validate: validateStatsbars });
+register('joinways', { render: renderJoinways, validate: validateJoinways });
+register('nlj', { render: renderNlj, validate: validateNlj });
+register('joinflow', { render: renderJoinflow, validate: validateJoinflow });
+register('mergejoin', { render: renderMergejoin, validate: validateMergejoin });
 
 export const KNOWN_KINDS = Object.freeze([...registry.keys()]);
 
@@ -676,7 +934,7 @@ function validateTable(v, id) {
     checkLabel(err, `${id}.columns[${i}].name`, c && c.name, 24);
     checkTone(err, `${id}.columns[${i}]`, c && c.tone);
   });
-  if (!Array.isArray(v.rows) || v.rows.length < 1 || v.rows.length > 8) { err.push(`${id}: rows must hold 1..8 entries`); return err; }
+  if (!Array.isArray(v.rows) || v.rows.length < 1 || v.rows.length > 12) { err.push(`${id}: rows must hold 1..12 entries`); return err; }
   v.rows.forEach((row, r) => {
     if (!Array.isArray(row) || row.length !== names.length) err.push(`${id}.rows[${r}]: must have ${names.length} cells`);
     else row.forEach((cell, ci) => {
@@ -694,6 +952,7 @@ function validateTable(v, id) {
   if (v.dimCols !== undefined) {
     if (!Array.isArray(v.dimCols) || v.dimCols.some((n) => !names.includes(n))) err.push(`${id}.dimCols: must name existing columns`);
   }
+  if (v.dense !== undefined && typeof v.dense !== 'boolean') err.push(`${id}.dense: boolean expected`);
   return err;
 }
 
@@ -795,8 +1054,20 @@ function validateBTree(v, id) {
       if (!TONES.includes(m.tone)) err.push(`${id}.marks[${i}]: bad tone "${m.tone}"`);
     });
   }
+  // Optional display labels for long / composite keys; every label must name a key in the tree.
+  let labels = null;
+  if (v.labels !== undefined) {
+    if (!plainObj(v.labels)) err.push(`${id}.labels: must be an object mapping keys to short labels`);
+    else {
+      labels = v.labels;
+      for (const [k, label] of Object.entries(labels)) {
+        if (!ids.some((nid) => (tree.nodes[nid].keys || []).includes(k))) err.push(`${id}.labels: key ${JSON.stringify(k)} is not in the tree`);
+        if (!str(label, 12)) err.push(`${id}.labels[${JSON.stringify(k)}]: expected a label of 1..12 chars`);
+      }
+    }
+  }
   // Geometry: every node must sit inside the SVG viewBox, leaves on one row.
-  const lay = layoutBTree(tree, { ghost: !!v.ghost });
+  const lay = layoutBTree(tree, { ghost: !!v.ghost, cw: treeCw(labels) });
   if (!lay.empty) {
     for (const [nid, p] of Object.entries(lay.positions)) {
       if (p.x < -0.01 || p.y < -0.01 || p.x + p.w > lay.width + 0.01 || p.y + p.h > lay.height + 0.01) err.push(`${id}: node ${nid} out of bounds (${p.x},${p.y},${p.w}) in ${lay.width}x${lay.height}`);
@@ -1021,6 +1292,358 @@ function validateDecision(v, id) {
     checkLabel(err, `${w}.why`, r.why, 96);
     checkTone(err, w, r.tone);
   });
+  return err;
+}
+
+// ---- validators for the module 04 kinds ------------------------------------
+
+function checkChipsSoft(err, id, counters, max = 4) {
+  if (counters === undefined) return;
+  if (!Array.isArray(counters) || counters.length > max) { err.push(`${id}.counters: 0..${max} entries`); return; }
+  counters.forEach((c, i) => {
+    const w = `${id}.counters[${i}]`;
+    checkLabel(err, `${w}.label`, c && c.label, 24);
+    if (!c || (typeof c.value !== 'string' && typeof c.value !== 'number') || String(c.value).length === 0 || String(c.value).length > 40) err.push(`${w}.value: short string or number expected`);
+    checkTone(err, w, c && c.tone);
+  });
+}
+
+function validateSqlbox(v, id) {
+  const err = [];
+  if (!Array.isArray(v.lines) || v.lines.length < 1 || v.lines.length > 12) { err.push(`${id}: lines must hold 1..12 entries`); return err; }
+  const clauses = new Set();
+  v.lines.forEach((ln, i) => {
+    const w = `${id}.lines[${i}]`;
+    if (!plainObj(ln) || !str(ln.code, 80)) { err.push(`${w}.code: expected 1..80 chars`); return; }
+    if (/[\r\n]/.test(ln.code)) err.push(`${w}.code: must be a single line`);
+    if (ln.clause !== undefined) {
+      if (!str(ln.clause, 16)) err.push(`${w}.clause: short label expected`);
+      else clauses.add(ln.clause);
+    }
+  });
+  if (v.active !== undefined) {
+    if (!Array.isArray(v.active) || v.active.length > 5) err.push(`${id}.active: 0..5 clause names`);
+    else v.active.forEach((c) => { if (!clauses.has(c)) err.push(`${id}.active: no line has clause "${c}"`); });
+  }
+  if (v.head !== undefined) checkLabel(err, `${id}.head`, v.head, 30);
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validatePipeline(v, id) {
+  const err = [];
+  if (!Array.isArray(v.stages) || v.stages.length < 2 || v.stages.length > 8) { err.push(`${id}: stages must hold 2..8 entries`); return err; }
+  v.stages.forEach((s, i) => {
+    const w = `${id}.stages[${i}]`;
+    if (!plainObj(s)) { err.push(`${w}: object expected`); return; }
+    if (!hasIcon(s.icon)) err.push(`${w}.icon: unknown icon "${s.icon}"`);
+    checkLabel(err, `${w}.label`, s.label, 18);
+    if (s.sub !== undefined) checkLabel(err, `${w}.sub`, s.sub, 22);
+    if (s.state !== undefined && !PIPELINE_STATES.includes(s.state)) err.push(`${w}: bad state "${s.state}"`);
+  });
+  if (v.token !== undefined) {
+    if (!plainObj(v.token)) err.push(`${id}.token: object expected`);
+    else {
+      inRange(err, `${id}.token.at`, v.token.at, 0, v.stages.length - 1);
+      checkLabel(err, `${id}.token.label`, v.token.label, 18);
+    }
+  }
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validatePlantree(v, id) {
+  const err = [];
+  if (!Array.isArray(v.nodes) || v.nodes.length < 1 || v.nodes.length > 8) { err.push(`${id}: nodes must hold 1..8 entries`); return err; }
+  const depths = [];
+  const chain = [];
+  v.nodes.forEach((n, i) => {
+    const w = `${id}.nodes[${i}]`;
+    if (!plainObj(n)) { err.push(`${w}: object expected`); depths[i] = 0; return; }
+    checkLabel(err, `${w}.op`, n.op, 30);
+    for (const f of ['on', 'cond', 'est', 'act', 'loops', 'cost', 'batches', 'note']) {
+      if (n[f] !== undefined && (typeof n[f] !== 'string' && typeof n[f] !== 'number')) err.push(`${w}.${f}: must be a string or number`);
+    }
+    if (typeof n.cond === 'string' && n.cond.length > 72) err.push(`${w}.cond: max 72 chars`);
+    if (typeof n.note === 'string' && n.note.length > 34) err.push(`${w}.note: max 34 chars`);
+    checkTone(err, w, n.tone);
+    if (n.icon !== undefined && !hasIcon(n.icon)) err.push(`${w}.icon: unknown icon "${n.icon}"`);
+    if (n.highlight !== undefined && typeof n.highlight !== 'boolean') err.push(`${w}.highlight: boolean expected`);
+    if (i === 0) {
+      if (n.p !== undefined && n.p !== null) err.push(`${w}.p: the root must not have a parent`);
+      depths[0] = 0;
+      chain.length = 0;
+      chain.push(0);
+      return;
+    }
+    if (!isInt(n.p) || n.p < 0 || n.p >= i) {
+      err.push(`${w}.p: expected a parent index before this node`);
+      depths[i] = 0;
+      chain.length = 0;
+      chain.push(i);
+      return;
+    }
+    depths[i] = depths[n.p] + 1;
+    if (depths[i] > 3) err.push(`${w}: tree deeper than 3 levels`);
+    while (chain.length && depths[chain[chain.length - 1]] >= depths[i]) chain.pop();
+    if (chain[chain.length - 1] !== n.p) err.push(`${w}.p: nodes must be listed parent-first (pre-order)`);
+    chain.push(i);
+  });
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateFiltergate(v, id) {
+  const err = [];
+  if (!Array.isArray(v.rows) || v.rows.length < 1 || v.rows.length > 8) { err.push(`${id}: rows must hold 1..8 entries`); return err; }
+  v.rows.forEach((r, i) => {
+    const w = `${id}.rows[${i}]`;
+    if (!plainObj(r)) { err.push(`${w}: object expected`); return; }
+    checkLabel(err, `${w}.k`, r.k, 44);
+    if (!FG_VERDICTS.includes(r.verdict)) err.push(`${w}.verdict: must be "pass" or "drop"`);
+    if (r.tests !== undefined) {
+      if (!Array.isArray(r.tests) || r.tests.length > 3) err.push(`${w}.tests: 0..3 entries`);
+      else r.tests.forEach((t, j) => {
+        if (!plainObj(t) || typeof t.ok !== 'boolean') err.push(`${w}.tests[${j}]: {ok, text} expected`);
+        else checkLabel(err, `${w}.tests[${j}].text`, t.text, 28);
+      });
+    }
+    if (r.out !== undefined) checkLabel(err, `${w}.out`, r.out, 20);
+  });
+  if (v.preds !== undefined) {
+    if (!Array.isArray(v.preds) || v.preds.length < 1 || v.preds.length > 3) err.push(`${id}.preds: 1..3 predicate strings`);
+    else v.preds.forEach((p, i) => checkLabel(err, `${id}.preds[${i}]`, p, 44));
+  }
+  checkChipsSoft(err, id, v.counters, 4);
+  if (v.title !== undefined) checkLabel(err, `${id}.title`, v.title, 40);
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateHeappage(v, id) {
+  const err = [];
+  checkLabel(err, `${id}.page`, String(v.page ?? ''), 6);
+  if (v.state !== undefined && !HP_STATES.includes(v.state)) err.push(`${id}.state: bad state "${v.state}"`);
+  if (!Array.isArray(v.slots) || v.slots.length < 1 || v.slots.length > 12) { err.push(`${id}: slots must hold 1..12 entries`); return err; }
+  v.slots.forEach((s, i) => {
+    const w = `${id}.slots[${i}]`;
+    if (!plainObj(s)) { err.push(`${w}: object expected`); return; }
+    checkLabel(err, `${w}.fields`, s.fields, 70);
+    if (s.tid !== undefined) checkLabel(err, `${w}.tid`, String(s.tid), 10);
+    if (s.state !== undefined && !HP_STATES.includes(s.state)) err.push(`${w}: bad state "${s.state}"`);
+    if (s.tag !== undefined) checkLabel(err, `${w}.tag`, s.tag, 12);
+  });
+  if (v.pointer !== undefined) {
+    if (!plainObj(v.pointer)) err.push(`${id}.pointer: object expected`);
+    else {
+      inRange(err, `${id}.pointer.at`, v.pointer.at, 0, v.slots.length - 1);
+      checkLabel(err, `${id}.pointer.label`, v.pointer.label, 40);
+      checkTone(err, `${id}.pointer`, v.pointer.tone);
+    }
+  }
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateTidmap(v, id) {
+  const err = [];
+  if (v.lookup !== undefined) {
+    const l = v.lookup;
+    if (!plainObj(l)) err.push(`${id}.lookup: object expected`);
+    else {
+      checkLabel(err, `${id}.lookup.tid`, String(l.tid ?? ''), 10);
+      checkLabel(err, `${id}.lookup.page`, String(l.page ?? ''), 6);
+      checkLabel(err, `${id}.lookup.frame`, String(l.frame ?? ''), 12);
+      checkLabel(err, `${id}.lookup.disk`, String(l.disk ?? ''), 24);
+      if (!['miss', 'hit'].includes(l.state)) err.push(`${id}.lookup.state: must be "miss" or "hit"`);
+    }
+  }
+  if (!Array.isArray(v.pages) || v.pages.length < 1 || v.pages.length > 3) { err.push(`${id}: pages must hold 1..3 entries`); return err; }
+  v.pages.forEach((p, i) => {
+    const w = `${id}.pages[${i}]`;
+    if (!plainObj(p)) { err.push(`${w}: object expected`); return; }
+    checkLabel(err, `${w}.n`, String(p.n ?? ''), 6);
+    const slots = isInt(p.slots) ? p.slots : 8;
+    if (p.slots !== undefined) inRange(err, `${w}.slots`, p.slots, 4, 16);
+    if (p.slot !== undefined) inRange(err, `${w}.slot`, p.slot, 1, slots);
+    if (!Array.isArray(p.tids) || p.tids.length < 1 || p.tids.length > 3) err.push(`${w}.tids: 1..3 entries`);
+    else p.tids.forEach((t, j) => {
+      if (!plainObj(t)) { err.push(`${w}.tids[${j}]: {label, state} expected`); return; }
+      checkLabel(err, `${w}.tids[${j}].label`, String(t.label ?? ''), 10);
+      if (t.state !== undefined && !TID_STATES.includes(t.state)) err.push(`${w}.tids[${j}]: bad state "${t.state}"`);
+    });
+    if (p.fetch !== undefined) checkLabel(err, `${w}.fetch`, p.fetch, 16);
+    if (p.note !== undefined) checkLabel(err, `${w}.note`, p.note, 44);
+  });
+  checkChipsSoft(err, id, v.counters, 4);
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateSargable(v, id) {
+  const err = [];
+  if (!Array.isArray(v.panels) || v.panels.length !== 2) { err.push(`${id}: panels must hold exactly 2 entries`); return err; }
+  v.panels.forEach((p, i) => {
+    const w = `${id}.panels[${i}]`;
+    if (!plainObj(p)) { err.push(`${w}: object expected`); return; }
+    if (!['good', 'bad'].includes(p.tone)) err.push(`${w}.tone: must be "good" or "bad"`);
+    if (!hasIcon(p.icon)) err.push(`${w}.icon: unknown icon "${p.icon}"`);
+    checkLabel(err, `${w}.verdict`, p.verdict, 12);
+    checkLabel(err, `${w}.title`, p.title, 48);
+    if (!Array.isArray(p.examples) || p.examples.length < 1 || p.examples.length > 3) err.push(`${w}.examples: 1..3 entries`);
+    else p.examples.forEach((e, j) => {
+      if (!plainObj(e) || typeof e.ok !== 'boolean') err.push(`${w}.examples[${j}]: {code, ok} expected`);
+      else checkLabel(err, `${w}.examples[${j}].code`, e.code, 36);
+    });
+    if (!Array.isArray(p.plan) || p.plan.length < 1 || p.plan.length > 2) err.push(`${w}.plan: 1..2 entries`);
+    else p.plan.forEach((n, j) => {
+      if (!plainObj(n)) { err.push(`${w}.plan[${j}]: object expected`); return; }
+      checkLabel(err, `${w}.plan[${j}].op`, n.op, 22);
+      if (n.cond !== undefined) checkLabel(err, `${w}.plan[${j}].cond`, n.cond, 48);
+      checkTone(err, `${w}.plan[${j}]`, n.tone);
+    });
+    if (p.note !== undefined) checkLabel(err, `${w}.note`, p.note, 60);
+  });
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateStatsbars(v, id) {
+  const err = [];
+  if (!Array.isArray(v.bars) || v.bars.length < 1 || v.bars.length > 6) { err.push(`${id}: bars must hold 1..6 entries`); return err; }
+  v.bars.forEach((b, i) => {
+    const w = `${id}.bars[${i}]`;
+    if (!plainObj(b)) { err.push(`${w}: object expected`); return; }
+    checkLabel(err, `${w}.label`, b.label, 26);
+    if (!isNum(b.value) || b.value <= 0) err.push(`${w}.value: positive number expected`);
+    if (b.display !== undefined && !str(String(b.display), 24)) err.push(`${w}.display: short string expected`);
+    if (b.note !== undefined) checkLabel(err, `${w}.note`, b.note, 30);
+    checkTone(err, w, b.tone);
+  });
+  if (v.scale !== undefined && !['log', 'linear'].includes(v.scale)) err.push(`${id}.scale: "log" or "linear"`);
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateJoinways(v, id) {
+  const err = [];
+  if (!Array.isArray(v.ways) || v.ways.length !== 3) { err.push(`${id}: ways must hold exactly 3 entries`); return err; }
+  v.ways.forEach((w, i) => {
+    const p = `${id}.ways[${i}]`;
+    if (!plainObj(w)) { err.push(`${p}: object expected`); return; }
+    if (!hasIcon(w.icon)) err.push(`${p}.icon: unknown icon "${w.icon}"`);
+    checkLabel(err, `${p}.name`, w.name, 18);
+    checkLabel(err, `${p}.tagline`, w.tagline, 40);
+    checkLabel(err, `${p}.cost`, w.cost, 20);
+    if (w.state !== undefined && !JOINWAY_STATES.includes(w.state)) err.push(`${p}: bad state "${w.state}"`);
+    checkTone(err, p, w.tone);
+  });
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateNlj(v, id) {
+  const err = [];
+  const side = (s, key, maxRows, rowMax) => {
+    const w = `${id}.${key}`;
+    if (!plainObj(s)) { err.push(`${w}: missing`); return; }
+    checkLabel(err, `${w}.title`, s.title, 40);
+    if (!Array.isArray(s.rows) || s.rows.length < 1 || s.rows.length > maxRows) { err.push(`${w}.rows: 1..${maxRows} entries`); return; }
+    s.rows.forEach((r, i) => checkLabel(err, `${w}.rows[${i}]`, r, rowMax));
+    if (s.active !== undefined && s.active !== null) inRange(err, `${w}.active`, s.active, 0, s.rows.length - 1);
+    if (s.note !== undefined) checkLabel(err, `${w}.note`, s.note, 44);
+  };
+  side(v.outer, 'outer', 5, 34);
+  side(v.inner, 'inner', 5, 30);
+  if (!plainObj(v.probe)) err.push(`${id}.probe: missing`);
+  else {
+    checkLabel(err, `${id}.probe.label`, v.probe.label, 48);
+    if (v.probe.icon !== undefined && !hasIcon(v.probe.icon)) err.push(`${id}.probe.icon: unknown icon "${v.probe.icon}"`);
+  }
+  if (!plainObj(v.out)) err.push(`${id}.out: missing`);
+  else {
+    checkLabel(err, `${id}.out.title`, v.out.title, 24);
+    if (!Array.isArray(v.out.items) || v.out.items.length < 1 || v.out.items.length > 5) err.push(`${id}.out.items: 1..5 entries`);
+    else v.out.items.forEach((x, i) => checkLabel(err, `${id}.out.items[${i}]`, x, 18));
+  }
+  checkChipsSoft(err, id, v.counters, 4);
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateJoinflow(v, id) {
+  const err = [];
+  const stream = (s, key) => {
+    const w = `${id}.${key}`;
+    if (!plainObj(s)) { err.push(`${w}: missing`); return; }
+    checkLabel(err, `${w}.title`, s.title, 34);
+    if (s.count !== undefined) checkLabel(err, `${w}.count`, String(s.count), 16);
+    if (!Array.isArray(s.rows) || s.rows.length < 1 || s.rows.length > 5) { err.push(`${w}.rows: 1..5 entries`); return; }
+    s.rows.forEach((r, i) => checkLabel(err, `${w}.rows[${i}]`, r, 24));
+    if (s.active !== undefined && s.active !== null) inRange(err, `${w}.active`, s.active, 0, s.rows.length - 1);
+  };
+  stream(v.build, 'build');
+  stream(v.probe, 'probe');
+  if (!Array.isArray(v.buckets) || v.buckets.length < 1 || v.buckets.length > 6) err.push(`${id}.buckets: 1..6 entries`);
+  else v.buckets.forEach((b, i) => {
+    const w = `${id}.buckets[${i}]`;
+    if (!plainObj(b)) { err.push(`${w}: object expected`); return; }
+    checkLabel(err, `${w}.k`, String(b.k), 5);
+    if (!Array.isArray(b.items) || b.items.length > 3) err.push(`${w}.items: 0..3 entries`);
+    else b.items.forEach((x, j) => checkLabel(err, `${w}.items[${j}]`, x, 16));
+    if (b.state !== undefined && !BUCKET_STATES.includes(b.state)) err.push(`${w}: bad state "${b.state}"`);
+  });
+  if (v.bucketsTitle !== undefined) checkLabel(err, `${id}.bucketsTitle`, v.bucketsTitle, 34);
+  if (!plainObj(v.out)) err.push(`${id}.out: missing`);
+  else {
+    checkLabel(err, `${id}.out.title`, v.out.title, 24);
+    if (!Array.isArray(v.out.items) || v.out.items.length > 6) err.push(`${id}.out.items: 0..6 entries`);
+    else v.out.items.forEach((x, i) => checkLabel(err, `${id}.out.items[${i}]`, x, 18));
+  }
+  if (v.mem !== undefined) {
+    const m = v.mem;
+    if (!plainObj(m)) err.push(`${id}.mem: object expected`);
+    else {
+      if (m.label !== undefined) checkLabel(err, `${id}.mem.label`, m.label, 24);
+      if (m.note !== undefined) checkLabel(err, `${id}.mem.note`, m.note, 44);
+      inRange(err, `${id}.mem.fill`, m.fill, 0, 100);
+      if (!['ok', 'spill'].includes(m.state)) err.push(`${id}.mem.state: "ok" or "spill"`);
+    }
+  }
+  checkChipsSoft(err, id, v.counters, 4);
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
+  return err;
+}
+
+function validateMergejoin(v, id) {
+  const err = [];
+  const lane = (s, key) => {
+    const w = `${id}.${key}`;
+    if (!plainObj(s)) { err.push(`${w}: missing`); return; }
+    checkLabel(err, `${w}.title`, s.title, 40);
+    if (!Array.isArray(s.cells) || s.cells.length < 2 || s.cells.length > 8) { err.push(`${w}.cells: 2..8 entries`); return; }
+    s.cells.forEach((c, i) => checkLabel(err, `${w}.cells[${i}]`, String(c), 6));
+    inRange(err, `${w}.active`, s.active, 0, s.cells.length - 1);
+  };
+  lane(v.left, 'left');
+  lane(v.right, 'right');
+  if (v.inputs !== undefined) {
+    if (!Array.isArray(v.inputs) || v.inputs.length > 2) err.push(`${id}.inputs: 0..2 entries`);
+    else v.inputs.forEach((c, i) => {
+      if (!plainObj(c)) { err.push(`${id}.inputs[${i}]: object expected`); return; }
+      checkLabel(err, `${id}.inputs[${i}].label`, c.label, 44);
+      checkTone(err, `${id}.inputs[${i}]`, c.tone);
+    });
+  }
+  if (v.compare !== undefined) checkLabel(err, `${id}.compare`, v.compare, 52);
+  if (!plainObj(v.out)) err.push(`${id}.out: missing`);
+  else {
+    checkLabel(err, `${id}.out.title`, v.out.title, 24);
+    if (!Array.isArray(v.out.items) || v.out.items.length > 6) err.push(`${id}.out.items: 0..6 entries`);
+    else v.out.items.forEach((x, i) => checkLabel(err, `${id}.out.items[${i}]`, x, 18));
+  }
+  checkChipsSoft(err, id, v.counters, 4);
+  if (v.note !== undefined) checkLabel(err, `${id}.note`, v.note, 120);
   return err;
 }
 
